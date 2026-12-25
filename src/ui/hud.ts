@@ -1,0 +1,768 @@
+/**
+ * 《微光魔塔》(Tower of Ember) — Responsive HUD & Mobile Touch Deck Controller
+ * Manages desktop side status slate (with 6-Stage Hero Ascension Card),
+ * mobile top status strip, D-pad hold-repeat, status log bar, floor banner,
+ * dramatic non-blocking Ascension Banner, and distant-monster inspect toast.
+ */
+
+import {
+  computeHeroLevel,
+  getNextHeroRankProgress,
+  type ActTheme,
+  type CombatPreview,
+  type CombatSeverity,
+  type Direction,
+  type GameState,
+  type HeroRank,
+  type HeroRankDef,
+  type ItemDef,
+  type ItemId,
+  type MonsterDef,
+  type MonsterId,
+  type NpcId,
+} from '../core/types';
+
+export interface SpriteUrlProvider {
+  hero(dir?: Direction, rank?: HeroRank): string;
+  item(id: ItemId): string;
+  monster(id: MonsterId): string;
+  npc(id: NpcId): string;
+}
+
+export interface HudActions {
+  onMove: (dir: Direction) => void;
+  onOpenMonsterBook: () => void;
+  onOpenTeleporter: () => void;
+  onUsePickaxe: () => void;
+  onUseHolyWater: () => void;
+  onUndo: () => void;
+  onOpenSave: () => void;
+  onToggleDamageOverlay: () => void;
+  onToggleSound: () => void;
+}
+
+export interface HudRenderOptions {
+  canUndo: boolean;
+  showDamage: boolean;
+  muted: boolean;
+  holyWaterHeal: number;
+}
+
+export type StatusTone = 'info' | 'good' | 'warn' | 'danger';
+
+const ACT_LABELS: Record<ActTheme, { full: string; short: string }> = {
+  act1: { full: '第一幕 · 地牢石窟', short: '第一幕' },
+  act2: { full: '第二幕 · 诅咒回廊', short: '第二幕' },
+  act3: { full: '第三幕 · 黑曜圣殿', short: '第三幕' },
+};
+
+const RANK_TIER_LABELS: Record<HeroRank, string> = {
+  0: '初阶',
+  1: '一阶',
+  2: '二阶',
+  3: '三阶',
+  4: '四阶',
+  5: '满阶',
+};
+
+const GEAR_TIER_LABELS: Record<number, string> = {
+  1: '铁装',
+  2: '银装',
+  3: '骑士装',
+  4: '圣光装',
+  5: '终焉装',
+};
+
+function getEl<T extends HTMLElement>(id: string): T | null {
+  return document.getElementById(id) as T | null;
+}
+
+export function formatDamageLabel(preview: CombatPreview): string {
+  if (preview.cannotBreakDef) return '无法破防 ∞';
+  if (!preview.canWin) return `必死 💀 (-${preview.damage.toLocaleString()})`;
+  if (preview.damage === 0) return '无伤 0';
+  return `-${preview.damage.toLocaleString()} 血`;
+}
+
+export function severityToClass(severity: CombatSeverity): string {
+  return `dmg-${severity}`;
+}
+
+function buildPerkChip(text: string, variant: 'dmg' | 'def' | 'heal' | 'muted'): HTMLSpanElement {
+  const chip = document.createElement('span');
+  chip.className = variant === 'muted' ? 'perk-chip muted' : `perk-chip perk-${variant}`;
+  chip.textContent = text;
+  return chip;
+}
+
+export class HudController {
+  private readonly sprites: SpriteUrlProvider;
+  private readonly items: Record<ItemId, ItemDef>;
+  private readonly actions: HudActions;
+
+  private prevStats: {
+    hp: number;
+    atk: number;
+    def: number;
+    gold: number;
+    exp: number;
+  } | null = null;
+
+  private lastHeroKey: string | null = null;
+  private floorBannerTimer: number | null = null;
+  private ascensionBannerTimer: number | null = null;
+  private inspectTimer: number | null = null;
+  private dpadRepeatTimer: number | null = null;
+  private dpadInitialTimer: number | null = null;
+
+  // Cached Desktop DOM references
+  private readonly appEl = getEl<HTMLElement>('app');
+  private readonly hudFloor = getEl<HTMLElement>('hud-floor');
+  private readonly hudFloorName = getEl<HTMLElement>('hud-floor-name');
+  private readonly hudAct = getEl<HTMLElement>('hud-act');
+
+  // Hero Ascension Card DOM references
+  private readonly hudAscensionCard = getEl<HTMLElement>('hud-ascension-card');
+  private readonly hudHeroFrame = getEl<HTMLElement>('hud-hero-frame');
+  private readonly hudHeroSprite = getEl<HTMLImageElement>('hud-hero-sprite');
+  private readonly hudHeroLevel = getEl<HTMLElement>('hud-hero-level');
+  private readonly hudRankTier = getEl<HTMLElement>('hud-rank-tier');
+  private readonly hudHeroRankTitle = getEl<HTMLElement>('hud-hero-rank-title');
+  private readonly hudRankPerks = getEl<HTMLElement>('hud-rank-perks');
+  private readonly hudRankNextLabel = getEl<HTMLElement>('hud-rank-next-label');
+  private readonly hudRankNextMetric = getEl<HTMLElement>('hud-rank-next-metric');
+  private readonly hudRankProgressFill = getEl<HTMLElement>('hud-rank-progress-fill');
+
+  private readonly hudSwordSlot = getEl<HTMLElement>('hud-sword-slot');
+  private readonly hudSwordIcon = getEl<HTMLImageElement>('hud-sword-icon');
+  private readonly hudSwordName = getEl<HTMLElement>('hud-sword-name');
+  private readonly hudShieldSlot = getEl<HTMLElement>('hud-shield-slot');
+  private readonly hudShieldIcon = getEl<HTMLImageElement>('hud-shield-icon');
+  private readonly hudShieldName = getEl<HTMLElement>('hud-shield-name');
+
+  private readonly hudHp = getEl<HTMLElement>('hud-hp');
+  private readonly hudAtk = getEl<HTMLElement>('hud-atk');
+  private readonly hudDef = getEl<HTMLElement>('hud-def');
+  private readonly hudGold = getEl<HTMLElement>('hud-gold');
+  private readonly hudExp = getEl<HTMLElement>('hud-exp');
+
+  private readonly hudKeyYellow = getEl<HTMLElement>('hud-key-yellow');
+  private readonly hudKeyBlue = getEl<HTMLElement>('hud-key-blue');
+  private readonly hudKeyRed = getEl<HTMLElement>('hud-key-red');
+
+  private readonly btnBook = getEl<HTMLButtonElement>('btn-monster-book');
+  private readonly btnTeleporter = getEl<HTMLButtonElement>('btn-teleporter');
+  private readonly btnPickaxe = getEl<HTMLButtonElement>('btn-pickaxe');
+  private readonly btnWater = getEl<HTMLButtonElement>('btn-holy-water');
+  private readonly hudPickaxeCount = getEl<HTMLElement>('hud-pickaxe-count');
+  private readonly hudWaterCount = getEl<HTMLElement>('hud-water-count');
+  private readonly hudRelicCross = getEl<HTMLElement>('hud-relic-cross');
+  private readonly hudCrossStatus = getEl<HTMLElement>('hud-cross-status');
+
+  private readonly btnUndo = getEl<HTMLButtonElement>('btn-undo');
+  private readonly btnSave = getEl<HTMLButtonElement>('btn-save');
+  private readonly btnDmgToggle = getEl<HTMLButtonElement>('btn-dmg-toggle');
+  private readonly btnSound = getEl<HTMLButtonElement>('btn-sound');
+  private readonly hudSoundLabel = getEl<HTMLElement>('hud-sound-label');
+
+  private readonly statusBar = getEl<HTMLElement>('status-bar');
+  private readonly statusLogText = getEl<HTMLElement>('status-log-text');
+  private readonly hudSteps = getEl<HTMLElement>('hud-steps');
+  private readonly hudSecrets = getEl<HTMLElement>('hud-secrets');
+
+  // Mobile DOM references
+  private readonly mobileFloor = getEl<HTMLElement>('mobile-floor');
+  private readonly mobileFloorName = getEl<HTMLElement>('mobile-floor-name');
+  private readonly mobileAct = getEl<HTMLElement>('mobile-act');
+  private readonly mobileCrossBadge = getEl<HTMLElement>('mobile-cross-badge');
+  private readonly btnMobileDmg = getEl<HTMLButtonElement>('btn-mobile-dmg');
+  private readonly btnMobileSound = getEl<HTMLButtonElement>('btn-mobile-sound');
+
+  private readonly mobileRankStrip = getEl<HTMLElement>('mobile-rank-strip');
+  private readonly mobileHeroLevel = getEl<HTMLElement>('mobile-hero-level');
+  private readonly mobileHeroRankTitle = getEl<HTMLElement>('mobile-hero-rank-title');
+  private readonly mobileRankPerks = getEl<HTMLElement>('mobile-rank-perks');
+  private readonly mobileRankProgressFill = getEl<HTMLElement>('mobile-rank-progress-fill');
+
+  private readonly mobileHp = getEl<HTMLElement>('mobile-hp');
+  private readonly mobileAtk = getEl<HTMLElement>('mobile-atk');
+  private readonly mobileDef = getEl<HTMLElement>('mobile-def');
+  private readonly mobileGold = getEl<HTMLElement>('mobile-gold');
+  private readonly mobileExp = getEl<HTMLElement>('mobile-exp');
+  private readonly mobileKeyYellow = getEl<HTMLElement>('mobile-key-yellow');
+  private readonly mobileKeyBlue = getEl<HTMLElement>('mobile-key-blue');
+  private readonly mobileKeyRed = getEl<HTMLElement>('mobile-key-red');
+
+  private readonly mobileSwordText = getEl<HTMLElement>('mobile-sword-text');
+  private readonly mobileShieldText = getEl<HTMLElement>('mobile-shield-text');
+  private readonly mobileSecretsText = getEl<HTMLElement>('mobile-secrets-text');
+  private readonly mobileWaterCount = getEl<HTMLElement>('mobile-water-count');
+  private readonly mobilePickaxeCount = getEl<HTMLElement>('mobile-pickaxe-count');
+
+  private readonly btnMBook = getEl<HTMLButtonElement>('btn-m-book');
+  private readonly btnMTeleport = getEl<HTMLButtonElement>('btn-m-teleport');
+  private readonly btnMUndo = getEl<HTMLButtonElement>('btn-m-undo');
+  private readonly btnMWater = getEl<HTMLButtonElement>('btn-m-water');
+  private readonly btnMPickaxe = getEl<HTMLButtonElement>('btn-m-pickaxe');
+  private readonly btnMSave = getEl<HTMLButtonElement>('btn-m-save');
+
+  // Floor banner, Ascension banner & inspect toast
+  private readonly floorBanner = getEl<HTMLElement>('floor-banner');
+  private readonly floorBannerNum = getEl<HTMLElement>('floor-banner-num');
+  private readonly floorBannerTitle = getEl<HTMLElement>('floor-banner-title');
+
+  private readonly ascensionBanner = getEl<HTMLElement>('ascension-banner');
+  private readonly ascensionTitle = getEl<HTMLElement>('ascension-title');
+  private readonly ascensionDetail = getEl<HTMLElement>('ascension-detail');
+  private readonly ascensionPerks = getEl<HTMLElement>('ascension-perks');
+
+  private readonly inspectToast = getEl<HTMLElement>('inspect-toast');
+  private readonly inspectSprite = getEl<HTMLImageElement>('inspect-sprite');
+  private readonly inspectName = getEl<HTMLElement>('inspect-name');
+  private readonly inspectDmg = getEl<HTMLElement>('inspect-dmg');
+  private readonly inspectStats = getEl<HTMLElement>('inspect-stats');
+  private readonly inspectTip = getEl<HTMLElement>('inspect-tip');
+  private readonly btnInspectBook = getEl<HTMLButtonElement>('btn-inspect-book');
+  private readonly btnInspectClose = getEl<HTMLButtonElement>('btn-inspect-close');
+
+  constructor(
+    sprites: SpriteUrlProvider,
+    items: Record<ItemId, ItemDef>,
+    actions: HudActions
+  ) {
+    this.sprites = sprites;
+    this.items = items;
+    this.actions = actions;
+
+    this.initStaticSprites();
+    this.bindEvents();
+  }
+
+  private initStaticSprites(): void {
+    this.setImgSrc('hud-hero-sprite', this.sprites.hero('down', 0));
+    this.setImgSrc('hud-icon-key-yellow', this.sprites.item('key_yellow'));
+    this.setImgSrc('hud-icon-key-blue', this.sprites.item('key_blue'));
+    this.setImgSrc('hud-icon-key-red', this.sprites.item('key_red'));
+    this.setImgSrc('hud-icon-book', this.sprites.item('monster_book'));
+    this.setImgSrc('hud-icon-teleporter', this.sprites.item('teleporter'));
+    this.setImgSrc('hud-icon-pickaxe', this.sprites.item('pickaxe'));
+    this.setImgSrc('hud-icon-water', this.sprites.item('holy_water'));
+    this.setImgSrc('hud-icon-cross', this.sprites.item('silver_cross'));
+  }
+
+  private setImgSrc(id: string, url: string): void {
+    const img = getEl<HTMLImageElement>(id);
+    if (img && url) {
+      img.src = url;
+    }
+  }
+
+  private bindEvents(): void {
+    this.btnBook?.addEventListener('click', () => this.actions.onOpenMonsterBook());
+    this.btnTeleporter?.addEventListener('click', () => this.actions.onOpenTeleporter());
+    this.btnPickaxe?.addEventListener('click', () => this.actions.onUsePickaxe());
+    this.btnWater?.addEventListener('click', () => this.actions.onUseHolyWater());
+    this.btnUndo?.addEventListener('click', () => this.actions.onUndo());
+    this.btnSave?.addEventListener('click', () => this.actions.onOpenSave());
+    this.btnDmgToggle?.addEventListener('click', () => this.actions.onToggleDamageOverlay());
+    this.btnSound?.addEventListener('click', () => this.actions.onToggleSound());
+
+    // Mobile action deck
+    this.btnMBook?.addEventListener('click', () => this.actions.onOpenMonsterBook());
+    this.btnMTeleport?.addEventListener('click', () => this.actions.onOpenTeleporter());
+    this.btnMUndo?.addEventListener('click', () => this.actions.onUndo());
+    this.btnMWater?.addEventListener('click', () => this.actions.onUseHolyWater());
+    this.btnMPickaxe?.addEventListener('click', () => this.actions.onUsePickaxe());
+    this.btnMSave?.addEventListener('click', () => this.actions.onOpenSave());
+    this.btnMobileDmg?.addEventListener('click', () => this.actions.onToggleDamageOverlay());
+    this.btnMobileSound?.addEventListener('click', () => this.actions.onToggleSound());
+
+    // Inspect toast controls
+    this.btnInspectBook?.addEventListener('click', () => {
+      this.hideInspect();
+      this.actions.onOpenMonsterBook();
+    });
+    this.btnInspectClose?.addEventListener('click', () => this.hideInspect());
+
+    // Mobile D-pad with tactile press + smooth hold-repeat
+    const dpadButtons = document.querySelectorAll<HTMLButtonElement>('.dpad-btn[data-dir]');
+    dpadButtons.forEach((btn) => {
+      const dir = btn.dataset.dir as Direction | undefined;
+      if (!dir) return;
+
+      const startHold = (ev: PointerEvent) => {
+        ev.preventDefault();
+        this.stopDpadRepeat();
+        this.actions.onMove(dir);
+        this.dpadInitialTimer = window.setTimeout(() => {
+          this.dpadRepeatTimer = window.setInterval(() => {
+            this.actions.onMove(dir);
+          }, 130);
+        }, 210);
+      };
+
+      const endHold = () => {
+        this.stopDpadRepeat();
+      };
+
+      btn.addEventListener('pointerdown', startHold);
+      btn.addEventListener('pointerup', endHold);
+      btn.addEventListener('pointercancel', endHold);
+      btn.addEventListener('pointerleave', endHold);
+    });
+  }
+
+  public stopDpadRepeat(): void {
+    if (this.dpadInitialTimer !== null) {
+      window.clearTimeout(this.dpadInitialTimer);
+      this.dpadInitialTimer = null;
+    }
+    if (this.dpadRepeatTimer !== null) {
+      window.clearInterval(this.dpadRepeatTimer);
+      this.dpadRepeatTimer = null;
+    }
+  }
+
+  public update(state: GameState, options: HudRenderOptions): void {
+    const floorData = state.floors[state.floor];
+    const theme: ActTheme = floorData?.theme ?? 'act1';
+    const floorTitle = floorData?.title ?? `第 ${state.floor} 层`;
+    const actText = ACT_LABELS[theme] ?? ACT_LABELS.act1;
+
+    if (this.appEl) {
+      this.appEl.dataset.act = theme;
+    }
+
+    // Floor & Act plaques
+    if (this.hudFloor) this.hudFloor.textContent = `${state.floor}F`;
+    if (this.hudFloorName) this.hudFloorName.textContent = floorTitle;
+    if (this.hudAct) this.hudAct.textContent = actText.full;
+
+    if (this.mobileFloor) this.mobileFloor.textContent = `${state.floor}F`;
+    if (this.mobileFloorName) this.mobileFloorName.textContent = floorTitle;
+    if (this.mobileAct) this.mobileAct.textContent = actText.short;
+
+    // 6-Stage Hero Ascension & Explicit Level
+    const progress = getNextHeroRankProgress(state.player);
+    const rank = progress.currentRank;
+    const rankDef = progress.currentRankDef;
+    const level = computeHeroLevel(state.player);
+
+    if (this.hudAscensionCard) {
+      this.hudAscensionCard.style.setProperty('--rank-accent', rankDef.accentColor);
+      this.hudAscensionCard.style.setProperty('--rank-glow', rankDef.glowColor);
+    }
+    if (this.mobileRankStrip) {
+      this.mobileRankStrip.style.setProperty('--rank-accent', rankDef.accentColor);
+      this.mobileRankStrip.style.setProperty('--rank-glow', rankDef.glowColor);
+    }
+    if (this.hudHeroFrame) {
+      this.hudHeroFrame.dataset.rank = String(rank);
+    }
+
+    // Hero directional + rank-specific 24x24 silhouette portrait
+    const heroKey = `${state.playerFacing}|${rank}`;
+    if (this.lastHeroKey !== heroKey && this.hudHeroSprite) {
+      this.lastHeroKey = heroKey;
+      this.hudHeroSprite.src = this.sprites.hero(state.playerFacing, rank);
+    }
+
+    const levelLabel = `Lv.${level}`;
+    if (this.hudHeroLevel) this.hudHeroLevel.textContent = levelLabel;
+    if (this.mobileHeroLevel) this.mobileHeroLevel.textContent = levelLabel;
+    if (this.hudRankTier) this.hudRankTier.textContent = RANK_TIER_LABELS[rank];
+    if (this.hudHeroRankTitle) this.hudHeroRankTitle.textContent = rankDef.title;
+    if (this.mobileHeroRankTitle) this.mobileHeroRankTitle.textContent = rankDef.title;
+
+    // Active Rank Perks chips
+    if (this.hudRankPerks) {
+      this.hudRankPerks.innerHTML = '';
+      let hasAnyPerk = false;
+      if (rankDef.flatBonusDmg > 0) {
+        this.hudRankPerks.appendChild(buildPerkChip(`锋芒+${rankDef.flatBonusDmg}`, 'dmg'));
+        hasAnyPerk = true;
+      }
+      if (rankDef.physDmgReduce > 0) {
+        this.hudRankPerks.appendChild(buildPerkChip(`坚壁-${rankDef.physDmgReduce}`, 'def'));
+        hasAnyPerk = true;
+      }
+      if (rankDef.postKillHeal > 0) {
+        this.hudRankPerks.appendChild(buildPerkChip(`战意+${rankDef.postKillHeal}HP`, 'heal'));
+        hasAnyPerk = true;
+      }
+      if (!hasAnyPerk) {
+        this.hudRankPerks.appendChild(buildPerkChip('尚无境界加成', 'muted'));
+      }
+    }
+
+    // Next Rank Progress Bar (Desktop & Mobile)
+    const pct = `${Math.round(progress.progressRatio * 100)}%`;
+    if (progress.nextRankDef) {
+      const next = progress.nextRankDef;
+      const gearName = GEAR_TIER_LABELS[next.requiredGearTier] ?? '高阶装';
+      if (this.hudRankNextLabel) {
+        this.hudRankNextLabel.textContent = `下一境界：${next.title}`;
+        this.hudRankNextLabel.classList.remove('is-max');
+      }
+      if (this.hudRankNextMetric) {
+        this.hudRankNextMetric.textContent = `${gearName}或攻防 ${progress.currentPower}/${progress.targetPower}`;
+      }
+      if (this.hudRankProgressFill) {
+        this.hudRankProgressFill.style.width = pct;
+      }
+      if (this.mobileRankProgressFill) {
+        this.mobileRankProgressFill.style.width = pct;
+      }
+      if (this.mobileRankPerks) {
+        const mParts: string[] = [];
+        if (rankDef.flatBonusDmg > 0) mParts.push(`攻+${rankDef.flatBonusDmg}`);
+        if (rankDef.physDmgReduce > 0) mParts.push(`减${rankDef.physDmgReduce}`);
+        if (rankDef.postKillHeal > 0) mParts.push(`愈+${rankDef.postKillHeal}`);
+        this.mobileRankPerks.textContent =
+          mParts.length > 0
+            ? mParts.join('·')
+            : `攻防 ${progress.currentPower}/${progress.targetPower}`;
+      }
+    } else {
+      if (this.hudRankNextLabel) {
+        this.hudRankNextLabel.textContent = '✦ 已达终焉满阶 ✦';
+        this.hudRankNextLabel.classList.add('is-max');
+      }
+      if (this.hudRankNextMetric) {
+        this.hudRankNextMetric.textContent = '';
+      }
+      if (this.hudRankProgressFill) {
+        this.hudRankProgressFill.style.width = '100%';
+      }
+      if (this.mobileRankProgressFill) {
+        this.mobileRankProgressFill.style.width = '100%';
+      }
+      if (this.mobileRankPerks) {
+        this.mobileRankPerks.textContent = `攻+${rankDef.flatBonusDmg}·减${rankDef.physDmgReduce}·愈+${rankDef.postKillHeal}`;
+      }
+    }
+
+    // Equipment slots
+    this.updateGearSlot(
+      state.player.sword,
+      this.hudSwordSlot,
+      this.hudSwordIcon,
+      this.hudSwordName,
+      '徒手',
+      'atk'
+    );
+    this.updateGearSlot(
+      state.player.shield,
+      this.hudShieldSlot,
+      this.hudShieldIcon,
+      this.hudShieldName,
+      '无护盾',
+      'def'
+    );
+
+    if (this.mobileSwordText) {
+      const swordDef = state.player.sword ? this.items[state.player.sword] : null;
+      this.mobileSwordText.textContent = swordDef
+        ? `⚔ ${swordDef.name}${swordDef.atk ? ` +${swordDef.atk}` : ''}`
+        : '⚔ 徒手';
+    }
+    if (this.mobileShieldText) {
+      const shieldDef = state.player.shield ? this.items[state.player.shield] : null;
+      this.mobileShieldText.textContent = shieldDef
+        ? `🛡 ${shieldDef.name}${shieldDef.def ? ` +${shieldDef.def}` : ''}`
+        : '🛡 无护盾';
+    }
+
+    // 5 Core stats with micro-flash feedback on change
+    const { hp, atk, def, gold, exp } = state.player;
+    this.updateStatEl(this.hudHp, hp, this.prevStats?.hp);
+    this.updateStatEl(this.hudAtk, atk, this.prevStats?.atk);
+    this.updateStatEl(this.hudDef, def, this.prevStats?.def);
+    this.updateStatEl(this.hudGold, gold, this.prevStats?.gold);
+    this.updateStatEl(this.hudExp, exp, this.prevStats?.exp);
+    this.prevStats = { hp, atk, def, gold, exp };
+
+    if (this.mobileHp) this.mobileHp.textContent = hp.toLocaleString();
+    if (this.mobileAtk) this.mobileAtk.textContent = atk.toLocaleString();
+    if (this.mobileDef) this.mobileDef.textContent = def.toLocaleString();
+    if (this.mobileGold) this.mobileGold.textContent = gold.toLocaleString();
+    if (this.mobileExp) this.mobileExp.textContent = exp.toLocaleString();
+
+    // Keys
+    const { yellow, blue, red } = state.player.keys;
+    if (this.hudKeyYellow) this.hudKeyYellow.textContent = String(yellow);
+    if (this.hudKeyBlue) this.hudKeyBlue.textContent = String(blue);
+    if (this.hudKeyRed) this.hudKeyRed.textContent = String(red);
+    if (this.mobileKeyYellow) this.mobileKeyYellow.textContent = String(yellow);
+    if (this.mobileKeyBlue) this.mobileKeyBlue.textContent = String(blue);
+    if (this.mobileKeyRed) this.mobileKeyRed.textContent = String(red);
+
+    // Special tools & counts
+    const hasBook = state.player.hasMonsterBook;
+    const hasTp = state.player.hasTeleporter;
+    const pickaxes = state.player.pickaxes;
+    const holyWaters = state.player.holyWaters;
+
+    if (this.btnBook) this.btnBook.disabled = !hasBook;
+    if (this.btnTeleporter) this.btnTeleporter.disabled = !hasTp;
+    if (this.btnPickaxe) this.btnPickaxe.disabled = pickaxes <= 0;
+    if (this.btnWater) {
+      this.btnWater.disabled = holyWaters <= 0;
+      this.btnWater.title = `饮用生命圣水：立即恢复 +${options.holyWaterHeal.toLocaleString()} 生命 (H)`;
+    }
+    if (this.hudPickaxeCount) this.hudPickaxeCount.textContent = String(pickaxes);
+    if (this.hudWaterCount) this.hudWaterCount.textContent = String(holyWaters);
+
+    if (this.btnMBook) this.btnMBook.disabled = !hasBook;
+    if (this.btnMTeleport) this.btnMTeleport.disabled = !hasTp;
+    if (this.btnMPickaxe) this.btnMPickaxe.disabled = pickaxes <= 0;
+    if (this.btnMWater) {
+      this.btnMWater.disabled = holyWaters <= 0;
+      this.btnMWater.title = `饮用圣水 +${options.holyWaterHeal.toLocaleString()} HP`;
+    }
+    if (this.mobilePickaxeCount) this.mobilePickaxeCount.textContent = String(pickaxes);
+    if (this.mobileWaterCount) this.mobileWaterCount.textContent = String(holyWaters);
+
+    // Silver Cross relic status
+    if (this.hudRelicCross && this.hudCrossStatus) {
+      if (state.player.hasSilverCross) {
+        this.hudRelicCross.classList.remove('locked');
+        this.hudCrossStatus.textContent = '亡灵/恶魔 2×';
+      } else {
+        this.hudRelicCross.classList.add('locked');
+        this.hudCrossStatus.textContent = '未获取';
+      }
+    }
+    if (this.mobileCrossBadge) {
+      this.mobileCrossBadge.classList.toggle('hidden', !state.player.hasSilverCross);
+    }
+
+    // Utility controls
+    if (this.btnUndo) this.btnUndo.disabled = !options.canUndo;
+    if (this.btnMUndo) this.btnMUndo.disabled = !options.canUndo;
+
+    this.btnDmgToggle?.classList.toggle('active', options.showDamage);
+    this.btnMobileDmg?.classList.toggle('active', options.showDamage);
+
+    if (this.hudSoundLabel) {
+      this.hudSoundLabel.textContent = options.muted ? '静音' : '音效';
+    }
+    this.btnSound?.classList.toggle('active', !options.muted);
+    if (this.btnMobileSound) {
+      this.btnMobileSound.textContent = options.muted ? '🔇' : '🔊';
+      this.btnMobileSound.classList.toggle('active', !options.muted);
+    }
+
+    // Steps & secrets counters
+    const secretsText = `${state.discoveredSecrets.length}/${state.totalSecrets}`;
+    if (this.hudSteps) this.hudSteps.textContent = String(state.steps);
+    if (this.hudSecrets) this.hudSecrets.textContent = secretsText;
+    if (this.mobileSecretsText) this.mobileSecretsText.textContent = `暗墙 ${secretsText}`;
+
+    // Keep status message synced if present
+    if (state.lastMessage && this.statusLogText) {
+      this.statusLogText.textContent = state.lastMessage;
+    }
+  }
+
+  public pulseLevelUp(): void {
+    const pills = [this.hudHeroLevel, this.mobileHeroLevel];
+    for (const pill of pills) {
+      if (!pill) continue;
+      pill.classList.remove('level-pulse');
+      void pill.offsetWidth;
+      pill.classList.add('level-pulse');
+    }
+  }
+
+  public showAscensionBanner(rankDef: HeroRankDef): void {
+    if (
+      !this.ascensionBanner ||
+      !this.ascensionTitle ||
+      !this.ascensionDetail ||
+      !this.ascensionPerks
+    ) {
+      return;
+    }
+
+    // Hide floor banner cleanly if visible so banners never collide
+    if (this.floorBannerTimer !== null) {
+      window.clearTimeout(this.floorBannerTimer);
+      this.floorBannerTimer = null;
+    }
+    this.floorBanner?.classList.add('hidden');
+
+    if (this.ascensionBannerTimer !== null) {
+      window.clearTimeout(this.ascensionBannerTimer);
+      this.ascensionBannerTimer = null;
+    }
+
+    this.ascensionBanner.style.setProperty('--asc-accent', rankDef.accentColor);
+    this.ascensionBanner.style.setProperty('--asc-glow', rankDef.glowColor);
+    this.ascensionTitle.textContent = `晋升【${rankDef.title}】`;
+
+    const auraSegment =
+      rankDef.auraName && rankDef.auraName !== '无'
+        ? `新形态：${rankDef.auraName} · `
+        : '';
+    this.ascensionDetail.textContent = `${auraSegment}新特效：${rankDef.slashName}`;
+
+    this.ascensionPerks.innerHTML = '';
+    if (rankDef.flatBonusDmg > 0) {
+      this.ascensionPerks.appendChild(buildPerkChip(`锋芒 +${rankDef.flatBonusDmg}`, 'dmg'));
+    }
+    if (rankDef.physDmgReduce > 0) {
+      this.ascensionPerks.appendChild(buildPerkChip(`物理减伤 -${rankDef.physDmgReduce}`, 'def'));
+    }
+    if (rankDef.postKillHeal > 0) {
+      this.ascensionPerks.appendChild(buildPerkChip(`战后回血 +${rankDef.postKillHeal}HP`, 'heal'));
+    }
+
+    this.ascensionBanner.classList.add('hidden');
+    void this.ascensionBanner.offsetWidth;
+    this.ascensionBanner.classList.remove('hidden');
+
+    this.ascensionBannerTimer = window.setTimeout(() => {
+      this.ascensionBanner?.classList.add('hidden');
+      this.ascensionBannerTimer = null;
+    }, 3450);
+  }
+
+  private updateGearSlot(
+    itemId: ItemId | null,
+    slotEl: HTMLElement | null,
+    iconEl: HTMLImageElement | null,
+    nameEl: HTMLElement | null,
+    emptyText: string,
+    statKey: 'atk' | 'def'
+  ): void {
+    if (!slotEl || !nameEl) return;
+    if (!itemId) {
+      slotEl.classList.add('empty');
+      iconEl?.classList.add('hidden');
+      nameEl.textContent = emptyText;
+      return;
+    }
+    const def = this.items[itemId];
+    slotEl.classList.remove('empty');
+    if (iconEl) {
+      iconEl.src = this.sprites.item(itemId);
+      iconEl.classList.remove('hidden');
+    }
+    const bonus = def?.[statKey];
+    nameEl.textContent = def
+      ? `${def.name}${bonus ? `+${bonus}` : ''}`
+      : itemId;
+  }
+
+  private updateStatEl(el: HTMLElement | null, value: number, prev?: number): void {
+    if (!el) return;
+    el.textContent = value.toLocaleString();
+    if (prev !== undefined && prev !== value) {
+      const cls = value > prev ? 'stat-flash-up' : 'stat-flash-down';
+      el.classList.remove('stat-flash-up', 'stat-flash-down');
+      // Force reflow so rapid consecutive changes still re-trigger smoothly
+      void el.offsetWidth;
+      el.classList.add(cls);
+    }
+  }
+
+  public setStatusMessage(message: string, tone: StatusTone = 'info'): void {
+    if (this.statusLogText) {
+      this.statusLogText.textContent = message;
+    }
+    if (this.statusBar) {
+      this.statusBar.dataset.tone = tone;
+    }
+  }
+
+  public showFloorBanner(floor: number, title: string): void {
+    if (!this.floorBanner || !this.floorBannerNum || !this.floorBannerTitle) return;
+    // Don't interrupt an active Ascension Celebration banner
+    if (this.ascensionBanner && !this.ascensionBanner.classList.contains('hidden')) {
+      return;
+    }
+    if (this.floorBannerTimer !== null) {
+      window.clearTimeout(this.floorBannerTimer);
+      this.floorBannerTimer = null;
+    }
+    this.floorBannerNum.textContent = `FLOOR ${floor} · 第 ${floor} 层`;
+    this.floorBannerTitle.textContent = title;
+    this.floorBanner.classList.add('hidden');
+    void this.floorBanner.offsetWidth;
+    this.floorBanner.classList.remove('hidden');
+
+    this.floorBannerTimer = window.setTimeout(() => {
+      this.floorBanner?.classList.add('hidden');
+      this.floorBannerTimer = null;
+    }, 2150);
+  }
+
+  public showMonsterInspect(
+    monster: MonsterDef,
+    preview: CombatPreview,
+    hasMonsterBook: boolean
+  ): void {
+    if (
+      !this.inspectToast ||
+      !this.inspectSprite ||
+      !this.inspectName ||
+      !this.inspectDmg ||
+      !this.inspectStats ||
+      !this.inspectTip
+    ) {
+      return;
+    }
+
+    this.inspectSprite.src = this.sprites.monster(monster.id);
+    this.inspectName.textContent = monster.name;
+
+    this.inspectDmg.textContent = formatDamageLabel(preview);
+    this.inspectDmg.className = `dmg-pill tabular ${severityToClass(preview.severity)}`;
+
+    this.inspectStats.textContent =
+      `生命 ${monster.hp} · 攻 ${monster.atk} · 防 ${monster.def} · 金 ${monster.gold} · 经 ${monster.exp}`;
+
+    const healSuffix =
+      preview.canWin && preview.postKillHeal > 0
+        ? `（战后回血 +${preview.postKillHeal}）`
+        : '';
+
+    let tip = '';
+    if (preview.cannotBreakDef) {
+      tip = `无法破防：至少再 +${preview.needAtkToBreak} 攻击方可破防`;
+    } else if (!preview.canWin) {
+      tip = `生命不足：还需 +${preview.needHpToSurvive} 生命，或先提升攻防`;
+    } else if (preview.nextAtkThreshold) {
+      tip = `临界提示：再 +${preview.nextAtkThreshold.needAtk} 攻可少打 1 回合，省 ${preview.nextAtkThreshold.savedHp} 血${healSuffix}`;
+    } else if (preview.nextDefThreshold) {
+      tip = `减伤提示：再 +${preview.nextDefThreshold.needDef} 防可省 ${preview.nextDefThreshold.savedHp} 血${healSuffix}`;
+    } else if (preview.damage === 0) {
+      tip = `已可无伤击杀，可直接上前迎战。${healSuffix}`;
+    } else {
+      tip = `预计 ${preview.rounds} 回合击败。${healSuffix}`;
+    }
+    this.inspectTip.textContent = tip;
+
+    if (this.btnInspectBook) {
+      this.btnInspectBook.classList.toggle('hidden', !hasMonsterBook);
+    }
+
+    this.inspectToast.classList.remove('hidden');
+
+    if (this.inspectTimer !== null) {
+      window.clearTimeout(this.inspectTimer);
+    }
+    this.inspectTimer = window.setTimeout(() => {
+      this.hideInspect();
+    }, 5500);
+  }
+
+  public hideInspect(): void {
+    if (this.inspectTimer !== null) {
+      window.clearTimeout(this.inspectTimer);
+      this.inspectTimer = null;
+    }
+    this.inspectToast?.classList.add('hidden');
+  }
+}

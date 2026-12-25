@@ -1,0 +1,20 @@
+{
+  "name": "mingnova-game",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "《微光魔塔》(Tower of Ember) — 21-floor Classic Magic Tower Web RPG",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}
