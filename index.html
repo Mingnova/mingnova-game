@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta
+      name="description"
+      content="《微光魔塔》— 21层经典像素魔塔网页RPG。确定性五维数值解谜、实时怪物显伤、攻防临界推演、公平暗墙探索与三幕剧情反转双结局。"
+    />
+    <meta name="theme-color" content="#141210" />
+    <title>微光魔塔 — 21层经典像素魔塔</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' fill='%23141210'/%3E%3Crect x='0' y='0' width='16' height='1' fill='%23c89b3c'/%3E%3Crect x='0' y='15' width='16' height='1' fill='%238a6829'/%3E%3Crect x='0' y='0' width='1' height='16' fill='%23c89b3c'/%3E%3Crect x='15' y='0' width='1' height='16' fill='%238a6829'/%3E%3Crect x='7' y='9' width='2' height='5' fill='%237a4c28'/%3E%3Crect x='6' y='8' width='4' height='2' fill='%23c89b3c'/%3E%3Crect x='6' y='5' width='4' height='3' fill='%23e3551e'/%3E%3Crect x='7' y='3' width='2' height='4' fill='%23ffab2e'/%3E%3Crect x='7' y='5' width='2' height='2' fill='%23fff5ba'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700;900&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="./assets/index-CSY2_Vds.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DyTJ77ue.css">
+  </head>
+  <body>
+    <div id="app" class="app-shell" data-act="act1">
+      <!-- Mobile Compact Status Strip (<= 860px) -->
+      <header id="mobile-hud" class="mobile-hud" aria-label="移动端状态栏">
+        <div class="mobile-hud-top">
+          <div class="mobile-floor-group">
+            <span id="mobile-floor" class="mobile-floor-badge tabular">1F</span>
+            <span id="mobile-floor-name" class="mobile-floor-name">微光入口</span>
+            <span id="mobile-act" class="mobile-act-tag">第一幕</span>
+          </div>
+          <div class="mobile-top-actions">
+            <span id="mobile-cross-badge" class="mobile-relic-pill hidden" title="圣银十字架：对亡灵与恶魔造成双倍伤害">✝ 2×</span>
+            <button
+              id="btn-mobile-dmg"
+              class="icon-mini-btn active"
+              type="button"
+              title="切换怪物显伤"
+              aria-label="切换怪物显伤"
+            >
+              显伤
+            </button>
+            <button
+              id="btn-mobile-sound"
+              class="icon-mini-btn"
+              type="button"
+              title="切换音效"
+              aria-label="切换音效"
+            >
+              🔊
+            </button>
+          </div>
+        </div>
+        <div class="mobile-rank-strip" id="mobile-rank-strip" aria-label="移动端勇者境界">
+          <div class="mobile-rank-left">
+            <span id="mobile-hero-level" class="hero-level-pill tabular">Lv.1</span>
+            <span id="mobile-hero-rank-title" class="mobile-rank-title">流浪见习剑士</span>
+          </div>
+          <span id="mobile-rank-perks" class="mobile-rank-perks tabular">攻防 20/48</span>
+          <div class="mobile-rank-bar" aria-hidden="true">
+            <div id="mobile-rank-progress-fill" class="mobile-rank-bar-fill"></div>
+          </div>
+        </div>
+        <div class="mobile-stats-strip">
+          <div class="m-stat m-stat-hp">
+            <span class="m-stat-label">生命</span>
+            <span id="mobile-hp" class="m-stat-val tabular">1000</span>
+          </div>
+          <div class="m-stat m-stat-atk">
+            <span class="m-stat-label">攻</span>
+            <span id="mobile-atk" class="m-stat-val tabular">10</span>
+          </div>
+          <div class="m-stat m-stat-def">
+            <span class="m-stat-label">防</span>
+            <span id="mobile-def" class="m-stat-val tabular">10</span>
+          </div>
+          <div class="m-stat m-stat-gold">
+            <span class="m-stat-label">金</span>
+            <span id="mobile-gold" class="m-stat-val tabular">0</span>
+          </div>
+          <div class="m-stat m-stat-exp">
+            <span class="m-stat-label">经</span>
+            <span id="mobile-exp" class="m-stat-val tabular">0</span>
+          </div>
+          <div class="mobile-keys-inline" aria-label="钥匙数量">
+            <span class="m-key key-y" title="黄钥匙"><i class="key-dot"></i><b id="mobile-key-yellow" class="tabular">1</b></span>
+            <span class="m-key key-b" title="蓝钥匙"><i class="key-dot"></i><b id="mobile-key-blue" class="tabular">0</b></span>
+            <span class="m-key key-r" title="红钥匙"><i class="key-dot"></i><b id="mobile-key-red" class="tabular">0</b></span>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Centered Dungeon Cabinet -->
+      <main class="theater-frame">
+        <!-- Desktop Classic Side Status Slate -->
+        <aside id="side-hud" class="side-hud stone-panel" aria-label="勇士状态面板">
+          <div class="slate-header">
+            <div class="brand-row">
+              <h1 class="brand-title">微光魔塔</h1>
+              <span class="brand-en">TOWER OF EMBER</span>
+            </div>
+            <div class="floor-plaque">
+              <div class="floor-number-box">
+                <span class="floor-prefix">FLOOR</span>
+                <span id="hud-floor" class="floor-number tabular">1F</span>
+              </div>
+              <div class="floor-meta">
+                <div id="hud-floor-name" class="floor-title">微光入口</div>
+                <div id="hud-act" class="floor-act">第一幕 · 地牢石窟</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hero Ascension Card (Portrait, Lv, Rank, Perks, Progress & Gear) -->
+          <section id="hud-ascension-card" class="hero-ascension-card" aria-label="勇者境界与装备">
+            <div class="hero-identity-row">
+              <div id="hud-hero-frame" class="hero-portrait-frame" data-rank="0">
+                <div class="hero-portrait-aura" aria-hidden="true"></div>
+                <img id="hud-hero-sprite" class="pixel-icon hero-portrait-img" alt="勇者" />
+              </div>
+              <div class="hero-rank-meta">
+                <div class="hero-rank-topline">
+                  <span id="hud-hero-level" class="hero-level-pill tabular">Lv.1</span>
+                  <span id="hud-rank-tier" class="hero-tier-badge">初阶</span>
+                </div>
+                <div id="hud-hero-rank-title" class="hero-rank-title">流浪见习剑士</div>
+                <div id="hud-rank-perks" class="hero-rank-perks">
+                  <span class="perk-chip muted">初入魔塔</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="rank-progress-wrap" aria-label="下一境界进度">
+              <div class="rank-progress-header">
+                <span id="hud-rank-next-label" class="rank-next-label">下一境界：铁壁守卫</span>
+                <span id="hud-rank-next-metric" class="rank-next-metric tabular">铁装或攻防 20/48</span>
+              </div>
+              <div class="rank-progress-track">
+                <div id="hud-rank-progress-fill" class="rank-progress-fill" style="width: 42%"></div>
+              </div>
+            </div>
+
+            <div class="gear-slots-inline">
+              <div id="hud-sword-slot" class="gear-slot empty" title="当前武器">
+                <img id="hud-sword-icon" class="pixel-icon gear-icon hidden" alt="" />
+                <span class="gear-placeholder">⚔</span>
+                <div class="gear-text">
+                  <span id="hud-sword-name" class="gear-name">徒手</span>
+                </div>
+              </div>
+              <div id="hud-shield-slot" class="gear-slot empty" title="当前防具">
+                <img id="hud-shield-icon" class="pixel-icon gear-icon hidden" alt="" />
+                <span class="gear-placeholder">🛡</span>
+                <div class="gear-text">
+                  <span id="hud-shield-name" class="gear-name">无护盾</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 5 Core Stats Recessed Stone Ledger -->
+          <section class="stats-ledger" aria-label="核心属性">
+            <div class="stat-row stat-hp">
+              <span class="stat-name"><span class="stat-glyph">♥</span> 生命 <small>HP</small></span>
+              <span id="hud-hp" class="stat-value tabular">1000</span>
+            </div>
+            <div class="stat-row stat-atk">
+              <span class="stat-name"><span class="stat-glyph">⚔</span> 攻击 <small>ATK</small></span>
+              <span id="hud-atk" class="stat-value tabular">10</span>
+            </div>
+            <div class="stat-row stat-def">
+              <span class="stat-name"><span class="stat-glyph">🛡</span> 防御 <small>DEF</small></span>
+              <span id="hud-def" class="stat-value tabular">10</span>
+            </div>
+            <div class="stat-row stat-gold">
+              <span class="stat-name"><span class="stat-glyph">◈</span> 金币 <small>GOLD</small></span>
+              <span id="hud-gold" class="stat-value tabular">0</span>
+            </div>
+            <div class="stat-row stat-exp">
+              <span class="stat-name"><span class="stat-glyph">✦</span> 经验 <small>EXP</small></span>
+              <span id="hud-exp" class="stat-value tabular">0</span>
+            </div>
+          </section>
+
+          <!-- Key Ring -->
+          <section class="keys-strip" aria-label="钥匙栏">
+            <div class="key-counter key-yellow" title="黄钥匙">
+              <img id="hud-icon-key-yellow" class="pixel-icon key-sprite" alt="黄钥匙" />
+              <span class="key-label">黄</span>
+              <span id="hud-key-yellow" class="key-val tabular">1</span>
+            </div>
+            <div class="key-counter key-blue" title="蓝钥匙">
+              <img id="hud-icon-key-blue" class="pixel-icon key-sprite" alt="蓝钥匙" />
+              <span class="key-label">蓝</span>
+              <span id="hud-key-blue" class="key-val tabular">0</span>
+            </div>
+            <div class="key-counter key-red" title="红钥匙">
+              <img id="hud-icon-key-red" class="pixel-icon key-sprite" alt="红钥匙" />
+              <span class="key-label">红</span>
+              <span id="hud-key-red" class="key-val tabular">0</span>
+            </div>
+          </section>
+
+          <!-- Special Relics & Action Tools -->
+          <section class="tools-section" aria-label="随身道具">
+            <div class="tools-grid">
+              <button
+                id="btn-monster-book"
+                class="tool-btn"
+                type="button"
+                title="查看本层怪物数值与攻防临界 (M)"
+              >
+                <img id="hud-icon-book" class="pixel-icon tool-sprite" alt="" />
+                <span class="tool-label">怪物手册</span>
+                <kbd class="keycap">M</kbd>
+              </button>
+              <button
+                id="btn-teleporter"
+                class="tool-btn"
+                type="button"
+                title="在已抵达的楼层间自由传送 (F)"
+              >
+                <img id="hud-icon-teleporter" class="pixel-icon tool-sprite" alt="" />
+                <span class="tool-label">楼层传送</span>
+                <kbd class="keycap">F</kbd>
+              </button>
+              <button
+                id="btn-pickaxe"
+                class="tool-btn"
+                type="button"
+                title="敲开相邻封印裂纹墙 (P)"
+              >
+                <img id="hud-icon-pickaxe" class="pixel-icon tool-sprite" alt="" />
+                <span class="tool-label">破墙镐 <b id="hud-pickaxe-count" class="count-pill tabular">0</b></span>
+                <kbd class="keycap">P</kbd>
+              </button>
+              <button
+                id="btn-holy-water"
+                class="tool-btn"
+                type="button"
+                title="饮用生命圣水大幅恢复生命 (H)"
+              >
+                <img id="hud-icon-water" class="pixel-icon tool-sprite" alt="" />
+                <span class="tool-label">圣水 <b id="hud-water-count" class="count-pill tabular">0</b></span>
+                <kbd class="keycap">H</kbd>
+              </button>
+            </div>
+
+            <div id="hud-relic-cross" class="relic-banner locked" title="圣银十字架：对亡灵与恶魔族造成双倍有效伤害">
+              <img id="hud-icon-cross" class="pixel-icon relic-sprite" alt="" />
+              <span class="relic-name">圣银十字架</span>
+              <span id="hud-cross-status" class="relic-status">未获取</span>
+            </div>
+          </section>
+
+          <!-- System Utilities -->
+          <footer class="utility-row" aria-label="系统控制">
+            <button id="btn-undo" class="util-btn" type="button" title="撤回上一步 (Z / Backspace)">
+              <span>撤回</span>
+              <kbd class="keycap">Z</kbd>
+            </button>
+            <button id="btn-save" class="util-btn" type="button" title="存档与读档 (L / Ctrl+S)">
+              <span>存档</span>
+              <kbd class="keycap">L</kbd>
+            </button>
+            <button id="btn-dmg-toggle" class="util-btn active" type="button" title="切换地图显伤 (V)">
+              <span>显伤</span>
+            </button>
+            <button id="btn-sound" class="util-btn" type="button" title="开关 8-bit 音效">
+              <span id="hud-sound-label">音效</span>
+            </button>
+          </footer>
+        </aside>
+
+        <!-- Center/Right Canvas Stage + Log Bar -->
+        <section class="stage-column" aria-label="地牢地图视窗">
+          <div id="canvas-bezel" class="canvas-bezel">
+            <div class="bezel-corner tl" aria-hidden="true"></div>
+            <div class="bezel-corner tr" aria-hidden="true"></div>
+            <div class="bezel-corner bl" aria-hidden="true"></div>
+            <div class="bezel-corner br" aria-hidden="true"></div>
+
+            <canvas
+              id="game-canvas"
+              width="528"
+              height="528"
+              aria-label="微光魔塔 11×11 地牢地图"
+            ></canvas>
+
+            <!-- Non-blocking Floor Transition Banner -->
+            <div id="floor-banner" class="floor-banner hidden" aria-hidden="true">
+              <div id="floor-banner-num" class="floor-banner-num">第 1 层</div>
+              <div id="floor-banner-title" class="floor-banner-title">微光入口</div>
+            </div>
+
+            <!-- Non-blocking Dramatic Rank Ascension Banner -->
+            <div id="ascension-banner" class="ascension-banner hidden" aria-live="polite">
+              <div class="ascension-kicker">✦ 境界突破 · RANK ASCENSION ✦</div>
+              <div id="ascension-title" class="ascension-title">晋升【铁壁守卫】</div>
+              <div id="ascension-detail" class="ascension-detail"></div>
+              <div id="ascension-perks" class="ascension-perks"></div>
+            </div>
+
+            <!-- Quick Monster/Cell Inspect Toast (tap distant monster) -->
+            <div id="inspect-toast" class="inspect-toast hidden" role="status">
+              <img id="inspect-sprite" class="pixel-icon inspect-sprite" alt="" />
+              <div class="inspect-body">
+                <div class="inspect-head">
+                  <strong id="inspect-name" class="inspect-name"></strong>
+                  <span id="inspect-dmg" class="dmg-pill tabular"></span>
+                </div>
+                <div id="inspect-stats" class="inspect-stats tabular"></div>
+                <div id="inspect-tip" class="inspect-tip"></div>
+              </div>
+              <button id="btn-inspect-book" class="inspect-action-btn" type="button">手册</button>
+              <button id="btn-inspect-close" class="inspect-close-btn" type="button" aria-label="关闭提示">×</button>
+            </div>
+          </div>
+
+          <!-- Compact 1-line Status / Combat Log Bar -->
+          <div id="status-bar" class="status-bar" role="status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true">◆</span>
+            <span id="status-log-text" class="status-log-text">踏入微光魔塔，先与前方的守塔仙灵交谈吧。</span>
+            <div class="status-meta tabular">
+              <span title="已行进步数">步 <b id="hud-steps">0</b></span>
+              <span class="meta-sep">·</span>
+              <span title="已发现暗墙">暗墙 <b id="hud-secrets">0/0</b></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Mobile Touch Control Deck (<= 860px) -->
+        <section id="mobile-controls" class="mobile-controls" aria-label="移动端触控区">
+          <div class="mobile-gear-line">
+            <span id="mobile-sword-text" class="m-gear-chip">⚔ 徒手</span>
+            <span id="mobile-shield-text" class="m-gear-chip">🛡 无护盾</span>
+            <span id="mobile-secrets-text" class="m-gear-chip tabular">暗墙 0/0</span>
+          </div>
+          <div class="mobile-deck-grid">
+            <div class="dpad" role="group" aria-label="方向键">
+              <button id="btn-dir-up" class="dpad-btn dpad-up" type="button" data-dir="up" aria-label="向上移动">▲</button>
+              <button id="btn-dir-left" class="dpad-btn dpad-left" type="button" data-dir="left" aria-label="向左移动">◀</button>
+              <div class="dpad-center" aria-hidden="true">❖</div>
+              <button id="btn-dir-right" class="dpad-btn dpad-right" type="button" data-dir="right" aria-label="向右移动">▶</button>
+              <button id="btn-dir-down" class="dpad-btn dpad-down" type="button" data-dir="down" aria-label="向下移动">▼</button>
+            </div>
+
+            <div class="mobile-actions-grid" role="group" aria-label="快捷功能">
+              <button id="btn-m-book" class="m-action-btn" type="button">
+                <span class="m-act-icon">📖</span>
+                <span>手册</span>
+              </button>
+              <button id="btn-m-teleport" class="m-action-btn" type="button">
+                <span class="m-act-icon">🧭</span>
+                <span>传送</span>
+              </button>
+              <button id="btn-m-undo" class="m-action-btn" type="button">
+                <span class="m-act-icon">↩</span>
+                <span>撤回</span>
+              </button>
+              <button id="btn-m-water" class="m-action-btn" type="button">
+                <span class="m-act-icon">⚗</span>
+                <span>圣水 <b id="mobile-water-count" class="tabular">0</b></span>
+              </button>
+              <button id="btn-m-pickaxe" class="m-action-btn" type="button">
+                <span class="m-act-icon">⛏</span>
+                <span>破墙 <b id="mobile-pickaxe-count" class="tabular">0</b></span>
+              </button>
+              <button id="btn-m-save" class="m-action-btn" type="button">
+                <span class="m-act-icon">💾</span>
+                <span>存档</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Atmospheric Title / Start Overlay -->
+      <div id="title-overlay" class="title-overlay" role="dialog" aria-modal="true" aria-labelledby="title-heading">
+        <div class="title-plaque stone-panel">
+          <div class="title-ornament-top" aria-hidden="true">
+            <span></span><i>❖</i><span></span>
+          </div>
+          <p class="title-kicker">TOWER OF EMBER · 21F CLASSIC MAGIC TOWER</p>
+          <h2 id="title-heading" class="title-main">微光魔塔</h2>
+          <p class="title-subtitle">
+            二十一层封印地牢，五维确定性策略解谜。<br />
+            步步筹谋攻防临界，揭开千年圣殿背后的真相。
+          </p>
+
+          <div class="title-actions">
+            <button id="btn-start-new" class="primary-brass-btn" type="button">
+              开始闯塔
+            </button>
+            <button id="btn-start-continue" class="secondary-stone-btn hidden" type="button">
+              <span class="continue-label">继续征程</span>
+              <span id="title-continue-meta" class="continue-meta tabular"></span>
+            </button>
+          </div>
+
+          <div class="title-controls-legend" aria-label="操作说明">
+            <div class="legend-item"><kbd>↑↓←→</kbd> / <kbd>WASD</kbd> 移动战斗</div>
+            <div class="legend-item"><kbd>M</kbd> 怪物手册 · <kbd>F</kbd> 楼层传送</div>
+            <div class="legend-item"><kbd>Z</kbd> 撤回 · <kbd>L</kbd>/<kbd>Ctrl+S</kbd> 存档</div>
+            <div class="legend-item"><kbd>P</kbd> 破墙 · <kbd>H</kbd> 圣水 · 点邻格移动</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Shared Modal Host (Monster Book, Teleporter, Shop, Dialogue, Save/Load, Ending) -->
+      <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div id="modal-panel" class="modal-panel stone-panel">
+          <header class="modal-header">
+            <div class="modal-title-group">
+              <h2 id="modal-title" class="modal-title"></h2>
+              <span id="modal-subtitle" class="modal-subtitle"></span>
+            </div>
+            <button id="btn-modal-close" class="modal-close-btn" type="button" aria-label="关闭弹窗 (Esc)">
+              ×
+            </button>
+          </header>
+          <div id="modal-body" class="modal-body"></div>
+          <footer id="modal-footer" class="modal-footer"></footer>
+        </div>
+      </div>
+    </div>
+
+  </body>
+</html>
