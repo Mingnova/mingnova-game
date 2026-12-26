@@ -1,18 +1,21 @@
 /**
  * 《微光魔塔》(Tower of Ember) — Responsive HUD & Mobile Touch Deck Controller
- * Manages desktop side status slate (with 6-Stage Hero Ascension Card),
- * mobile top status strip, D-pad hold-repeat, status log bar, floor banner,
- * dramatic non-blocking Ascension Banner, and distant-monster inspect toast.
+ * Manages desktop side status slate (with 3-Class identity + 6-Stage Hero Ascension Card),
+ * mobile top status strip, independent SFX/BGM controls, D-pad hold-repeat, status log bar,
+ * floor banner, dramatic non-blocking Ascension Banner, and distant-monster inspect toast.
  */
 
 import {
+  DEFAULT_HERO_CLASS,
   computeHeroLevel,
+  getHeroClassDef,
   getNextHeroRankProgress,
   type ActTheme,
   type CombatPreview,
   type CombatSeverity,
   type Direction,
   type GameState,
+  type HeroClassId,
   type HeroRank,
   type HeroRankDef,
   type ItemDef,
@@ -23,7 +26,7 @@ import {
 } from '../core/types';
 
 export interface SpriteUrlProvider {
-  hero(dir?: Direction, rank?: HeroRank): string;
+  hero(dir?: Direction, rank?: HeroRank, heroClass?: HeroClassId): string;
   item(id: ItemId): string;
   monster(id: MonsterId): string;
   npc(id: NpcId): string;
@@ -39,12 +42,14 @@ export interface HudActions {
   onOpenSave: () => void;
   onToggleDamageOverlay: () => void;
   onToggleSound: () => void;
+  onToggleBgm: () => void;
 }
 
 export interface HudRenderOptions {
   canUndo: boolean;
   showDamage: boolean;
   muted: boolean;
+  bgmMuted: boolean;
   holyWaterHeal: number;
 }
 
@@ -126,6 +131,7 @@ export class HudController {
   private readonly hudHeroFrame = getEl<HTMLElement>('hud-hero-frame');
   private readonly hudHeroSprite = getEl<HTMLImageElement>('hud-hero-sprite');
   private readonly hudHeroLevel = getEl<HTMLElement>('hud-hero-level');
+  private readonly hudHeroClassBadge = getEl<HTMLElement>('hud-hero-class-badge');
   private readonly hudRankTier = getEl<HTMLElement>('hud-rank-tier');
   private readonly hudHeroRankTitle = getEl<HTMLElement>('hud-hero-rank-title');
   private readonly hudRankPerks = getEl<HTMLElement>('hud-rank-perks');
@@ -164,6 +170,8 @@ export class HudController {
   private readonly btnDmgToggle = getEl<HTMLButtonElement>('btn-dmg-toggle');
   private readonly btnSound = getEl<HTMLButtonElement>('btn-sound');
   private readonly hudSoundLabel = getEl<HTMLElement>('hud-sound-label');
+  private readonly btnBgm = getEl<HTMLButtonElement>('btn-bgm');
+  private readonly hudBgmLabel = getEl<HTMLElement>('hud-bgm-label');
 
   private readonly statusBar = getEl<HTMLElement>('status-bar');
   private readonly statusLogText = getEl<HTMLElement>('status-log-text');
@@ -176,10 +184,12 @@ export class HudController {
   private readonly mobileAct = getEl<HTMLElement>('mobile-act');
   private readonly mobileCrossBadge = getEl<HTMLElement>('mobile-cross-badge');
   private readonly btnMobileDmg = getEl<HTMLButtonElement>('btn-mobile-dmg');
+  private readonly btnMobileBgm = getEl<HTMLButtonElement>('btn-mobile-bgm');
   private readonly btnMobileSound = getEl<HTMLButtonElement>('btn-mobile-sound');
 
   private readonly mobileRankStrip = getEl<HTMLElement>('mobile-rank-strip');
   private readonly mobileHeroLevel = getEl<HTMLElement>('mobile-hero-level');
+  private readonly mobileHeroClassBadge = getEl<HTMLElement>('mobile-hero-class-badge');
   private readonly mobileHeroRankTitle = getEl<HTMLElement>('mobile-hero-rank-title');
   private readonly mobileRankPerks = getEl<HTMLElement>('mobile-rank-perks');
   private readonly mobileRankProgressFill = getEl<HTMLElement>('mobile-rank-progress-fill');
@@ -239,7 +249,7 @@ export class HudController {
   }
 
   private initStaticSprites(): void {
-    this.setImgSrc('hud-hero-sprite', this.sprites.hero('down', 0));
+    this.setImgSrc('hud-hero-sprite', this.sprites.hero('down', 0, DEFAULT_HERO_CLASS));
     this.setImgSrc('hud-icon-key-yellow', this.sprites.item('key_yellow'));
     this.setImgSrc('hud-icon-key-blue', this.sprites.item('key_blue'));
     this.setImgSrc('hud-icon-key-red', this.sprites.item('key_red'));
@@ -266,6 +276,7 @@ export class HudController {
     this.btnSave?.addEventListener('click', () => this.actions.onOpenSave());
     this.btnDmgToggle?.addEventListener('click', () => this.actions.onToggleDamageOverlay());
     this.btnSound?.addEventListener('click', () => this.actions.onToggleSound());
+    this.btnBgm?.addEventListener('click', () => this.actions.onToggleBgm());
 
     // Mobile action deck
     this.btnMBook?.addEventListener('click', () => this.actions.onOpenMonsterBook());
@@ -275,6 +286,7 @@ export class HudController {
     this.btnMPickaxe?.addEventListener('click', () => this.actions.onUsePickaxe());
     this.btnMSave?.addEventListener('click', () => this.actions.onOpenSave());
     this.btnMobileDmg?.addEventListener('click', () => this.actions.onToggleDamageOverlay());
+    this.btnMobileBgm?.addEventListener('click', () => this.actions.onToggleBgm());
     this.btnMobileSound?.addEventListener('click', () => this.actions.onToggleSound());
 
     // Inspect toast controls
@@ -342,7 +354,9 @@ export class HudController {
     if (this.mobileFloorName) this.mobileFloorName.textContent = floorTitle;
     if (this.mobileAct) this.mobileAct.textContent = actText.short;
 
-    // 6-Stage Hero Ascension & Explicit Level
+    // Hero Class + 6-Stage Hero Ascension & Explicit Level
+    const heroClass: HeroClassId = state.player.heroClass ?? DEFAULT_HERO_CLASS;
+    const classDef = getHeroClassDef(heroClass);
     const progress = getNextHeroRankProgress(state.player);
     const rank = progress.currentRank;
     const rankDef = progress.currentRankDef;
@@ -360,11 +374,22 @@ export class HudController {
       this.hudHeroFrame.dataset.rank = String(rank);
     }
 
-    // Hero directional + rank-specific 24x24 silhouette portrait
-    const heroKey = `${state.playerFacing}|${rank}`;
+    // Hero Class Badges (Desktop & Mobile)
+    if (this.hudHeroClassBadge) {
+      this.hudHeroClassBadge.textContent = classDef.name;
+      this.hudHeroClassBadge.dataset.class = heroClass;
+      this.hudHeroClassBadge.title = `${classDef.name} · ${classDef.tagline}`;
+    }
+    if (this.mobileHeroClassBadge) {
+      this.mobileHeroClassBadge.textContent = classDef.name;
+      this.mobileHeroClassBadge.dataset.class = heroClass;
+    }
+
+    // Hero class + directional + rank-specific 24x24 silhouette portrait
+    const heroKey = `${heroClass}|${state.playerFacing}|${rank}`;
     if (this.lastHeroKey !== heroKey && this.hudHeroSprite) {
       this.lastHeroKey = heroKey;
-      this.hudHeroSprite.src = this.sprites.hero(state.playerFacing, rank);
+      this.hudHeroSprite.src = this.sprites.hero(state.playerFacing, rank, heroClass);
     }
 
     const levelLabel = `Lv.${level}`;
@@ -374,24 +399,36 @@ export class HudController {
     if (this.hudHeroRankTitle) this.hudHeroRankTitle.textContent = rankDef.title;
     if (this.mobileHeroRankTitle) this.mobileHeroRankTitle.textContent = rankDef.title;
 
-    // Active Rank Perks chips
+    // Active Class + Rank Perks chips
+    const totalPhysReduce = rankDef.physDmgReduce + classDef.extraPhysReduce;
+    const effectiveRankHeal = Math.round(rankDef.postKillHeal * classDef.postKillHealMult);
+
     if (this.hudRankPerks) {
       this.hudRankPerks.innerHTML = '';
-      let hasAnyPerk = false;
+      if (classDef.firstHitMult > 1) {
+        this.hudRankPerks.appendChild(buildPerkChip(`首击${classDef.firstHitMult}×`, 'dmg'));
+      }
+      if (classDef.killLeechRate > 0) {
+        this.hudRankPerks.appendChild(
+          buildPerkChip(`吸血${Math.round(classDef.killLeechRate * 100)}%`, 'heal')
+        );
+      }
+      if (classDef.magicDefRatio > 0) {
+        this.hudRankPerks.appendChild(
+          buildPerkChip(`魔抗${Math.round(classDef.magicDefRatio * 100)}%`, 'def')
+        );
+      }
       if (rankDef.flatBonusDmg > 0) {
         this.hudRankPerks.appendChild(buildPerkChip(`锋芒+${rankDef.flatBonusDmg}`, 'dmg'));
-        hasAnyPerk = true;
       }
-      if (rankDef.physDmgReduce > 0) {
-        this.hudRankPerks.appendChild(buildPerkChip(`坚壁-${rankDef.physDmgReduce}`, 'def'));
-        hasAnyPerk = true;
+      if (totalPhysReduce > 0) {
+        this.hudRankPerks.appendChild(buildPerkChip(`减伤-${totalPhysReduce}`, 'def'));
       }
-      if (rankDef.postKillHeal > 0) {
-        this.hudRankPerks.appendChild(buildPerkChip(`战意+${rankDef.postKillHeal}HP`, 'heal'));
-        hasAnyPerk = true;
+      if (effectiveRankHeal > 0) {
+        this.hudRankPerks.appendChild(buildPerkChip(`战意+${effectiveRankHeal}`, 'heal'));
       }
-      if (!hasAnyPerk) {
-        this.hudRankPerks.appendChild(buildPerkChip('尚无境界加成', 'muted'));
+      if (this.hudRankPerks.childElementCount === 0) {
+        this.hudRankPerks.appendChild(buildPerkChip('初入魔塔', 'muted'));
       }
     }
 
@@ -416,8 +453,8 @@ export class HudController {
       if (this.mobileRankPerks) {
         const mParts: string[] = [];
         if (rankDef.flatBonusDmg > 0) mParts.push(`攻+${rankDef.flatBonusDmg}`);
-        if (rankDef.physDmgReduce > 0) mParts.push(`减${rankDef.physDmgReduce}`);
-        if (rankDef.postKillHeal > 0) mParts.push(`愈+${rankDef.postKillHeal}`);
+        if (totalPhysReduce > 0) mParts.push(`减${totalPhysReduce}`);
+        if (effectiveRankHeal > 0) mParts.push(`愈+${effectiveRankHeal}`);
         this.mobileRankPerks.textContent =
           mParts.length > 0
             ? mParts.join('·')
@@ -438,7 +475,7 @@ export class HudController {
         this.mobileRankProgressFill.style.width = '100%';
       }
       if (this.mobileRankPerks) {
-        this.mobileRankPerks.textContent = `攻+${rankDef.flatBonusDmg}·减${rankDef.physDmgReduce}·愈+${rankDef.postKillHeal}`;
+        this.mobileRankPerks.textContent = `攻+${rankDef.flatBonusDmg}·减${totalPhysReduce}·愈+${effectiveRankHeal}`;
       }
     }
 
@@ -537,7 +574,7 @@ export class HudController {
       this.mobileCrossBadge.classList.toggle('hidden', !state.player.hasSilverCross);
     }
 
-    // Utility controls
+    // Utility controls (Undo, Damage Overlay, Independent SFX & BGM toggles)
     if (this.btnUndo) this.btnUndo.disabled = !options.canUndo;
     if (this.btnMUndo) this.btnMUndo.disabled = !options.canUndo;
 
@@ -545,12 +582,21 @@ export class HudController {
     this.btnMobileDmg?.classList.toggle('active', options.showDamage);
 
     if (this.hudSoundLabel) {
-      this.hudSoundLabel.textContent = options.muted ? '静音' : '音效';
+      this.hudSoundLabel.textContent = options.muted ? '🔇 静音' : '🔊 音效';
     }
     this.btnSound?.classList.toggle('active', !options.muted);
     if (this.btnMobileSound) {
       this.btnMobileSound.textContent = options.muted ? '🔇' : '🔊';
       this.btnMobileSound.classList.toggle('active', !options.muted);
+    }
+
+    if (this.hudBgmLabel) {
+      this.hudBgmLabel.textContent = options.bgmMuted ? '🎵 关' : '🎵 音乐';
+    }
+    this.btnBgm?.classList.toggle('active', !options.bgmMuted);
+    if (this.btnMobileBgm) {
+      this.btnMobileBgm.textContent = options.bgmMuted ? '🎵✕' : '🎵';
+      this.btnMobileBgm.classList.toggle('active', !options.bgmMuted);
     }
 
     // Steps & secrets counters
@@ -720,8 +766,16 @@ export class HudController {
     this.inspectDmg.textContent = formatDamageLabel(preview);
     this.inspectDmg.className = `dmg-pill tabular ${severityToClass(preview.severity)}`;
 
+    const classExtras: string[] = [];
+    if (preview.hasFirstHitBurst) classExtras.push(`居合首击 ${preview.firstHitDamage}`);
+    if (preview.magicMitigated > 0) classExtras.push(`魔抗 -${preview.magicMitigated}`);
+    if (preview.canWin && preview.killLeechHeal > 0) {
+      classExtras.push(`斩杀吸血 +${preview.killLeechHeal}`);
+    }
+    const extraPrefix = classExtras.length > 0 ? ` · ${classExtras.join(' · ')}` : '';
+
     this.inspectStats.textContent =
-      `生命 ${monster.hp} · 攻 ${monster.atk} · 防 ${monster.def} · 金 ${monster.gold} · 经 ${monster.exp}`;
+      `生命 ${monster.hp} · 攻 ${monster.atk} · 防 ${monster.def} · 金 ${monster.gold} · 经 ${monster.exp}${extraPrefix}`;
 
     const healSuffix =
       preview.canWin && preview.postKillHeal > 0
@@ -736,7 +790,8 @@ export class HudController {
     } else if (preview.nextAtkThreshold) {
       tip = `临界提示：再 +${preview.nextAtkThreshold.needAtk} 攻可少打 1 回合，省 ${preview.nextAtkThreshold.savedHp} 血${healSuffix}`;
     } else if (preview.nextDefThreshold) {
-      tip = `减伤提示：再 +${preview.nextDefThreshold.needDef} 防可省 ${preview.nextDefThreshold.savedHp} 血${healSuffix}`;
+      const defKind = monster.traits.includes('magic') ? '魔抗提示' : '减伤提示';
+      tip = `${defKind}：再 +${preview.nextDefThreshold.needDef} 防可省 ${preview.nextDefThreshold.savedHp} 血${healSuffix}`;
     } else if (preview.damage === 0) {
       tip = `已可无伤击杀，可直接上前迎战。${healSuffix}`;
     } else {

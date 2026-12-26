@@ -15,6 +15,7 @@
 
 import { calculateCombatPreview, computeHeroRank } from '../core/combat';
 import {
+  DEFAULT_HERO_CLASS,
   GRID_SIZE,
   HERO_RANKS,
   type ActTheme,
@@ -25,6 +26,7 @@ import {
   type GameEvent,
   type GameState,
   type GridPos,
+  type HeroClassId,
   type HeroRank,
   type MonsterDef,
   type MonsterId,
@@ -36,13 +38,16 @@ import {
   defaultSpriteAtlas,
 } from './pixelSprites';
 
+/** Default logical pixels per tile: 96 = 16*6 = 24*4 (exact LCM of 16x16 & 24x24 sprites => 1056x1056 crisp canvas). */
+export const DEFAULT_TILE_SIZE = 96;
+
 export type CombatPreviewResolver = (
   monsterId: MonsterId,
   state: GameState
 ) => CombatPreview | null;
 
 export interface CanvasRendererOptions {
-  /** Logical pixels per tile (default 48 => 528x528 logical canvas: exact 3x of 16x16 & exact 2x of 24x24). */
+  /** Logical pixels per tile (default 96 => 1056x1056 logical canvas: exact 6x of 16x16 & exact 4x of 24x24). */
   tileSize?: number;
   /** Whether to show live monster damage badges (default true). */
   showDamageBadges?: boolean;
@@ -94,6 +99,7 @@ interface SlashEffect {
   y: number;
   angle: number;
   rank: HeroRank;
+  heroClass: HeroClassId;
   startTime: number;
   durationMs: number;
   isBoss: boolean;
@@ -141,6 +147,7 @@ interface AfterimageGhost {
   y: number;
   facing: Direction;
   rank: HeroRank;
+  heroClass: HeroClassId;
   theme: ActTheme;
   tintColor: string;
   startTime: number;
@@ -258,13 +265,226 @@ function drawFourPointStar(
   ctx.closePath();
 }
 
+interface ClassVfxColors {
+  r1Rgb: string;
+  r1Spark: string;
+  r2CoreRgb: string;
+  r2MidRgb: string;
+  r2RimRgb: string;
+  r2SparkRgb: string;
+  r3Rgb: string;
+  r3Diamond: string;
+  r4CoreRgb: string;
+  r4MidRgb: string;
+  r4OuterRingRgb: string;
+  r4InnerRingRgb: string;
+  r4BackRgb: string;
+  r4MoteA: string;
+  r4MoteB: string;
+  r5CoreRgb: string;
+  r5MidRgb: string;
+  r5OuterRgb: string;
+  r5Ring1Rgb: string;
+  r5NodeHex: string;
+  r5Ring2Rgb: string;
+  r5TriRgb: string;
+  r5SparkA: string;
+  r5SparkB: string;
+  r5SparkC: string;
+  // Slash accents
+  s0Main: string;
+  s0Core: string;
+  s1Glow: string;
+  s1Main: string;
+  s1Star: string;
+  s2Glow: string;
+  s2Main: string;
+  s2Edge: string;
+  s2Star: string;
+  s3RingRgb: string;
+  s3Glow: string;
+  s3Main: string;
+  s3Star: string;
+  s4EdgeRgb: string;
+  s4CoreRgb: string;
+  s4MidRgb: string;
+  s4ArmRgb: string;
+  s5CoreRgb: string;
+  s5MidRgb: string;
+  s5OuterRgb: string;
+  s5RingRgb: string;
+  s5Trail: string;
+  s5Wave: string;
+  s5Edge: string;
+}
+
+const CLASS_VFX_COLORS: Record<HeroClassId, ClassVfxColors> = {
+  paladin: {
+    r1Rgb: '203, 213, 225',
+    r1Spark: '226, 238, 250',
+    r2CoreRgb: '92, 196, 255',
+    r2MidRgb: '56, 189, 248',
+    r2RimRgb: '140, 232, 255',
+    r2SparkRgb: '186, 244, 255',
+    r3Rgb: '245, 196, 73',
+    r3Diamond: '#fff3b0',
+    r4CoreRgb: '255, 250, 214',
+    r4MidRgb: '126, 238, 255',
+    r4OuterRingRgb: '255, 230, 130',
+    r4InnerRingRgb: '126, 238, 255',
+    r4BackRgb: '255, 248, 200',
+    r4MoteA: '255, 243, 176',
+    r4MoteB: '176, 245, 255',
+    r5CoreRgb: '255, 235, 148',
+    r5MidRgb: '255, 132, 38',
+    r5OuterRgb: '230, 55, 36',
+    r5Ring1Rgb: '255, 150, 46',
+    r5NodeHex: '#fff5b8',
+    r5Ring2Rgb: '255, 224, 112',
+    r5TriRgb: '255, 92, 46',
+    r5SparkA: '255, 245, 180',
+    r5SparkB: '255, 150, 46',
+    r5SparkC: '235, 68, 42',
+    s0Main: '#cbd5e1',
+    s0Core: '#ffffff',
+    s1Glow: 'rgba(203, 213, 225, 0.5)',
+    s1Main: '#e2edf8',
+    s1Star: '#fff7d6',
+    s2Glow: 'rgba(56, 189, 248, 0.45)',
+    s2Main: '#5cc4ff',
+    s2Edge: '#effcff',
+    s2Star: '#d6f8ff',
+    s3RingRgb: '245, 196, 73',
+    s3Glow: 'rgba(245, 196, 73, 0.55)',
+    s3Main: '#ffd966',
+    s3Star: '#fff8cf',
+    s4EdgeRgb: '126, 238, 255',
+    s4CoreRgb: '255, 250, 214',
+    s4MidRgb: '245, 203, 80',
+    s4ArmRgb: '255, 240, 166',
+    s5CoreRgb: '255, 248, 200',
+    s5MidRgb: '255, 145, 42',
+    s5OuterRgb: '230, 50, 36',
+    s5RingRgb: '255, 166, 56',
+    s5Trail: 'rgba(230, 52, 36, 0.72)',
+    s5Wave: '#ff9d2e',
+    s5Edge: '#fff8cf',
+  },
+  berserker: {
+    r1Rgb: '248, 113, 113',
+    r1Spark: '255, 184, 184',
+    r2CoreRgb: '255, 68, 92',
+    r2MidRgb: '220, 38, 68',
+    r2RimRgb: '255, 128, 142',
+    r2SparkRgb: '255, 196, 204',
+    r3Rgb: '255, 86, 64',
+    r3Diamond: '#ffd6a8',
+    r4CoreRgb: '255, 196, 206',
+    r4MidRgb: '255, 46, 76',
+    r4OuterRingRgb: '255, 96, 64',
+    r4InnerRingRgb: '255, 46, 76',
+    r4BackRgb: '255, 92, 112',
+    r4MoteA: '255, 76, 98',
+    r4MoteB: '255, 178, 96',
+    r5CoreRgb: '255, 212, 220',
+    r5MidRgb: '255, 36, 76',
+    r5OuterRgb: '166, 12, 42',
+    r5Ring1Rgb: '255, 48, 86',
+    r5NodeHex: '#ffe8ee',
+    r5Ring2Rgb: '255, 142, 74',
+    r5TriRgb: '255, 36, 76',
+    r5SparkA: '255, 232, 238',
+    r5SparkB: '255, 46, 82',
+    r5SparkC: '255, 128, 56',
+    s0Main: '#f87171',
+    s0Core: '#fff0f2',
+    s1Glow: 'rgba(248, 72, 92, 0.52)',
+    s1Main: '#ff7084',
+    s1Star: '#ffd4a6',
+    s2Glow: 'rgba(235, 38, 68, 0.5)',
+    s2Main: '#ff425b',
+    s2Edge: '#fff0f2',
+    s2Star: '#ffc7b8',
+    s3RingRgb: '255, 86, 68',
+    s3Glow: 'rgba(255, 62, 82, 0.6)',
+    s3Main: '#ff6e4a',
+    s3Star: '#fff0e6',
+    s4EdgeRgb: '255, 66, 86',
+    s4CoreRgb: '255, 236, 240',
+    s4MidRgb: '255, 122, 58',
+    s4ArmRgb: '255, 168, 122',
+    s5CoreRgb: '255, 236, 242',
+    s5MidRgb: '255, 36, 76',
+    s5OuterRgb: '158, 12, 38',
+    s5RingRgb: '255, 72, 102',
+    s5Trail: 'rgba(178, 14, 44, 0.78)',
+    s5Wave: '#ff385c',
+    s5Edge: '#fff0f5',
+  },
+  arcanist: {
+    r1Rgb: '72, 226, 206',
+    r1Spark: '186, 255, 244',
+    r2CoreRgb: '46, 230, 197',
+    r2MidRgb: '56, 189, 248',
+    r2RimRgb: '118, 245, 224',
+    r2SparkRgb: '198, 255, 248',
+    r3Rgb: '56, 224, 248',
+    r3Diamond: '#b8ffef',
+    r4CoreRgb: '220, 255, 250',
+    r4MidRgb: '167, 139, 250',
+    r4OuterRingRgb: '78, 242, 224',
+    r4InnerRingRgb: '167, 139, 250',
+    r4BackRgb: '132, 242, 255',
+    r4MoteA: '110, 247, 230',
+    r4MoteB: '184, 156, 255',
+    r5CoreRgb: '224, 255, 252',
+    r5MidRgb: '78, 242, 224',
+    r5OuterRgb: '124, 77, 255',
+    r5Ring1Rgb: '78, 242, 224',
+    r5NodeHex: '#ebffff',
+    r5Ring2Rgb: '167, 139, 250',
+    r5TriRgb: '56, 189, 248',
+    r5SparkA: '230, 255, 252',
+    r5SparkB: '78, 242, 224',
+    r5SparkC: '156, 118, 255',
+    s0Main: '#6ee7d8',
+    s0Core: '#f0ffff',
+    s1Glow: 'rgba(56, 224, 208, 0.5)',
+    s1Main: '#68f0df',
+    s1Star: '#d8fff8',
+    s2Glow: 'rgba(46, 230, 197, 0.48)',
+    s2Main: '#38e8d0',
+    s2Edge: '#ebffff',
+    s2Star: '#c7b8ff',
+    s3RingRgb: '78, 236, 224',
+    s3Glow: 'rgba(124, 92, 255, 0.56)',
+    s3Main: '#4ef2e0',
+    s3Star: '#e8ffff',
+    s4EdgeRgb: '156, 118, 255',
+    s4CoreRgb: '234, 255, 252',
+    s4MidRgb: '56, 230, 212',
+    s4ArmRgb: '140, 248, 242',
+    s5CoreRgb: '234, 255, 252',
+    s5MidRgb: '78, 242, 224',
+    s5OuterRgb: '124, 77, 255',
+    s5RingRgb: '96, 232, 255',
+    s5Trail: 'rgba(124, 77, 255, 0.74)',
+    s5Wave: '#4ef2e0',
+    s5Edge: '#f0ffff',
+  },
+};
+
+function getClassVfx(heroClass?: HeroClassId): ClassVfxColors {
+  return CLASS_VFX_COLORS[heroClass ?? DEFAULT_HERO_CLASS] ?? CLASS_VFX_COLORS.paladin;
+}
+
 // ============================================================================
 // STANDALONE EXPORTED LIVE VFX HELPERS (USED BY RENDERER & EXTERNAL PREVIEWS)
 // ============================================================================
 
 /**
  * Renders the persistent Hero Rank Aura beneath/around the Hero at `(cx, cy)`.
- * Can be called directly by external showcases or previews.
+ * Supports optional `heroClass` for class-distinct color flares while staying backwards compatible.
  */
 export function renderHeroAura(
   ctx: CanvasRenderingContext2D,
@@ -272,12 +492,18 @@ export function renderHeroAura(
   timeMs: number,
   cx: number,
   cy: number,
-  tileSize: number
+  tileSize: number,
+  heroClass: HeroClassId = DEFAULT_HERO_CLASS
 ): void {
   const r = clampRank(rank);
+  const v = getClassVfx(heroClass);
+  const s = Math.max(0.75, tileSize / 48);
   const sec = timeMs * 0.001;
   const footY = cy + tileSize * 0.34;
   const pulse = 0.5 + 0.5 * Math.sin(sec * 4.2);
+  const mote2 = Math.max(2, Math.round(2 * s));
+  const mote3 = Math.max(3, Math.round(3 * s));
+  const nodeSz = Math.max(4, Math.round(4 * s));
 
   ctx.save();
 
@@ -300,7 +526,7 @@ export function renderHeroAura(
     return;
   }
 
-  // Rank 1 (铁壁守卫): subtle cool steel glint rim + occasional rising steel spark
+  // Rank 1: subtle metallic/class glint rim + rising spark
   if (r === 1) {
     const grad = ctx.createRadialGradient(
       cx,
@@ -310,41 +536,39 @@ export function renderHeroAura(
       footY,
       tileSize * 0.42
     );
-    grad.addColorStop(0, `rgba(203, 213, 225, ${(0.22 + pulse * 0.08).toFixed(3)})`);
-    grad.addColorStop(1, 'rgba(203, 213, 225, 0)');
+    grad.addColorStop(0, `rgba(${v.r1Rgb}, ${(0.22 + pulse * 0.08).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(${v.r1Rgb}, 0)`);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.ellipse(cx, footY, tileSize * 0.42, tileSize * 0.17, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle glinting steel mote
     const phase = (sec * 0.85) % 1;
-    const sparkAlpha = Math.sin(phase * Math.PI) * 0.7;
+    const sparkAlpha = Math.sin(phase * Math.PI) * 0.72;
     if (sparkAlpha > 0.05) {
       const sx = cx + Math.sin(sec * 1.9) * tileSize * 0.26;
       const sy = footY - phase * tileSize * 0.65;
-      ctx.fillStyle = `rgba(226, 238, 250, ${sparkAlpha.toFixed(3)})`;
-      ctx.fillRect(Math.round(sx), Math.round(sy), 2, 2);
+      ctx.fillStyle = `rgba(${v.r1Spark}, ${sparkAlpha.toFixed(3)})`;
+      ctx.fillRect(Math.round(sx), Math.round(sy), mote2, mote2);
     }
     ctx.restore();
     return;
   }
 
-  // Rank 2 (秘银破魔者): cool cyan-blue frost aura + orbiting/rising frost sparks
+  // Rank 2: class-infused energy aura + crisp rim ellipse + 3 rising sparks
   if (r === 2) {
     const rad = tileSize * (0.46 + pulse * 0.05);
-    const grad = ctx.createRadialGradient(cx, footY, 2, cx, footY, rad);
-    grad.addColorStop(0, `rgba(92, 196, 255, ${(0.34 + pulse * 0.1).toFixed(3)})`);
-    grad.addColorStop(0.65, 'rgba(56, 189, 248, 0.12)');
-    grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    const grad = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, rad);
+    grad.addColorStop(0, `rgba(${v.r2CoreRgb}, ${(0.34 + pulse * 0.1).toFixed(3)})`);
+    grad.addColorStop(0.65, `rgba(${v.r2MidRgb}, 0.12)`);
+    grad.addColorStop(1, `rgba(${v.r2MidRgb}, 0)`);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.ellipse(cx, footY, rad, rad * 0.44, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp frost-cyan rim ellipse
-    ctx.strokeStyle = `rgba(140, 232, 255, ${(0.36 + pulse * 0.16).toFixed(3)})`;
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = `rgba(${v.r2RimRgb}, ${(0.38 + pulse * 0.16).toFixed(3)})`;
+    ctx.lineWidth = 1.25 * s;
     ctx.beginPath();
     ctx.ellipse(
       cx,
@@ -357,26 +581,25 @@ export function renderHeroAura(
     );
     ctx.stroke();
 
-    // 3 rising cyan frost sparks
     for (let i = 0; i < 3; i++) {
       const p = (sec * 0.65 + i * 0.333) % 1;
       const a = Math.sin(p * Math.PI) * 0.85;
       const sx = cx + Math.cos(sec * 2.4 + i * 2.1) * tileSize * 0.34;
       const sy = footY - p * tileSize * 0.72;
-      ctx.fillStyle = `rgba(186, 244, 255, ${a.toFixed(3)})`;
-      ctx.fillRect(Math.round(sx), Math.round(sy), 2, 2);
+      ctx.fillStyle = `rgba(${v.r2SparkRgb}, ${a.toFixed(3)})`;
+      ctx.fillRect(Math.round(sx), Math.round(sy), mote2, mote2);
     }
     ctx.restore();
     return;
   }
 
-  // Rank 3 (皇家骑士团长): rotating golden rune/crest circle on floor
+  // Rank 3: rotating rune/crest circle on floor
   if (r === 3) {
     const rad = tileSize * 0.48;
-    const grad = ctx.createRadialGradient(cx, footY, 2, cx, footY, rad);
-    grad.addColorStop(0, `rgba(245, 196, 73, ${(0.34 + pulse * 0.12).toFixed(3)})`);
-    grad.addColorStop(0.7, 'rgba(245, 196, 73, 0.1)');
-    grad.addColorStop(1, 'rgba(245, 196, 73, 0)');
+    const grad = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, rad);
+    grad.addColorStop(0, `rgba(${v.r3Rgb}, ${(0.34 + pulse * 0.12).toFixed(3)})`);
+    grad.addColorStop(0.7, `rgba(${v.r3Rgb}, 0.1)`);
+    grad.addColorStop(1, `rgba(${v.r3Rgb}, 0)`);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.ellipse(cx, footY, rad, rad * 0.46, 0, 0, Math.PI * 2);
@@ -388,54 +611,52 @@ export function renderHeroAura(
     ctx.rotate(sec * 1.15);
 
     const ringR = tileSize * 0.42;
-    ctx.strokeStyle = `rgba(245, 196, 73, ${(0.58 + pulse * 0.2).toFixed(3)})`;
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = `rgba(${v.r3Rgb}, ${(0.58 + pulse * 0.2).toFixed(3)})`;
+    ctx.lineWidth = 1.6 * s;
+    ctx.setLineDash([6 * s, 4 * s]);
     ctx.beginPath();
     ctx.arc(0, 0, ringR, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.setLineDash([]);
-    // 4 cardinal golden crest diamonds
-    ctx.fillStyle = '#fff3b0';
+    ctx.fillStyle = v.r3Diamond;
+    const halfNode = nodeSz * 0.5;
     for (let i = 0; i < 4; i++) {
       const ang = (i * Math.PI) / 2;
       const dx = Math.cos(ang) * ringR;
       const dy = Math.sin(ang) * ringR;
-      ctx.fillRect(dx - 2, dy - 2, 4, 4);
+      ctx.fillRect(dx - halfNode, dy - halfNode, nodeSz, nodeSz);
     }
     ctx.restore();
     ctx.restore();
     return;
   }
 
-  // Rank 4 (晨曦圣骑士): pulsing radiant golden-white divine halo + sacred seal + rising holy motes
+  // Rank 4: pulsing radiant class halo + inscribed floor seal + wing backlight + 5 rising motes
   if (r === 4) {
     const rad = tileSize * (0.54 + pulse * 0.06);
-    const grad = ctx.createRadialGradient(cx, footY, 2, cx, footY, rad);
-    grad.addColorStop(0, `rgba(255, 250, 214, ${(0.44 + pulse * 0.14).toFixed(3)})`);
-    grad.addColorStop(0.55, 'rgba(126, 238, 255, 0.24)');
-    grad.addColorStop(1, 'rgba(126, 238, 255, 0)');
+    const grad = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, rad);
+    grad.addColorStop(0, `rgba(${v.r4CoreRgb}, ${(0.44 + pulse * 0.14).toFixed(3)})`);
+    grad.addColorStop(0.55, `rgba(${v.r4MidRgb}, 0.24)`);
+    grad.addColorStop(1, `rgba(${v.r4MidRgb}, 0)`);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.ellipse(cx, footY, rad, rad * 0.46, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rotating sacred golden-cyan floor seal
     ctx.save();
     ctx.translate(cx, footY);
     ctx.scale(1, 0.45);
     ctx.rotate(sec * 0.9);
     const ringR = tileSize * 0.46;
-    ctx.strokeStyle = `rgba(255, 230, 130, ${(0.65 + pulse * 0.2).toFixed(3)})`;
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = `rgba(${v.r4OuterRingRgb}, ${(0.65 + pulse * 0.2).toFixed(3)})`;
+    ctx.lineWidth = 1.8 * s;
     ctx.beginPath();
     ctx.arc(0, 0, ringR, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Inner cyan-white sacred diamond inscription
-    ctx.strokeStyle = `rgba(126, 238, 255, ${(0.55 + pulse * 0.2).toFixed(3)})`;
-    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = `rgba(${v.r4InnerRingRgb}, ${(0.55 + pulse * 0.2).toFixed(3)})`;
+    ctx.lineWidth = 1.3 * s;
     ctx.beginPath();
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
@@ -448,23 +669,21 @@ export function renderHeroAura(
     ctx.stroke();
     ctx.restore();
 
-    // Soft radiant wing backlight behind Hero
     const backGrad = ctx.createRadialGradient(
       cx,
       cy - tileSize * 0.05,
-      2,
+      2 * s,
       cx,
       cy - tileSize * 0.05,
       tileSize * 0.55
     );
-    backGrad.addColorStop(0, `rgba(255, 248, 200, ${(0.18 + pulse * 0.08).toFixed(3)})`);
-    backGrad.addColorStop(1, 'rgba(126, 238, 255, 0)');
+    backGrad.addColorStop(0, `rgba(${v.r4BackRgb}, ${(0.18 + pulse * 0.08).toFixed(3)})`);
+    backGrad.addColorStop(1, `rgba(${v.r4MidRgb}, 0)`);
     ctx.fillStyle = backGrad;
     ctx.beginPath();
     ctx.arc(cx, cy - tileSize * 0.05, tileSize * 0.55, 0, Math.PI * 2);
     ctx.fill();
 
-    // 5 rising golden holy dust motes around the angelic wings
     for (let i = 0; i < 5; i++) {
       const p = (sec * 0.52 + i * 0.2) % 1;
       const a = Math.sin(p * Math.PI) * 0.9;
@@ -472,64 +691,68 @@ export function renderHeroAura(
       const sy = footY - p * tileSize * 0.95;
       ctx.fillStyle =
         i % 2 === 0
-          ? `rgba(255, 243, 176, ${a.toFixed(3)})`
-          : `rgba(176, 245, 255, ${a.toFixed(3)})`;
-      ctx.fillRect(Math.round(sx), Math.round(sy), 2, 2);
+          ? `rgba(${v.r4MoteA}, ${a.toFixed(3)})`
+          : `rgba(${v.r4MoteB}, ${a.toFixed(3)})`;
+      ctx.fillRect(Math.round(sx), Math.round(sy), mote2, mote2);
     }
 
     ctx.restore();
     return;
   }
 
-  // Rank 5 (微光终焉统帅): DUAL COUNTER-ROTATING EMBER-GOLD ARCANE MAGIC CIRCLES + blazing embers!
+  // Rank 5: DUAL COUNTER-ROTATING SOVEREIGN MAGIC CIRCLES + blazing class sparks!
   const outerGlowR = tileSize * (0.62 + pulse * 0.07);
-  const glow = ctx.createRadialGradient(cx, footY, 2, cx, footY, outerGlowR);
-  glow.addColorStop(0, `rgba(255, 235, 148, ${(0.5 + pulse * 0.16).toFixed(3)})`);
-  glow.addColorStop(0.5, 'rgba(255, 132, 38, 0.3)');
-  glow.addColorStop(0.8, 'rgba(230, 55, 36, 0.12)');
-  glow.addColorStop(1, 'rgba(230, 55, 36, 0)');
+  const glow = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, outerGlowR);
+  glow.addColorStop(0, `rgba(${v.r5CoreRgb}, ${(0.5 + pulse * 0.16).toFixed(3)})`);
+  glow.addColorStop(0.5, `rgba(${v.r5MidRgb}, 0.3)`);
+  glow.addColorStop(0.8, `rgba(${v.r5OuterRgb}, 0.14)`);
+  glow.addColorStop(1, `rgba(${v.r5OuterRgb}, 0)`);
   ctx.fillStyle = glow;
   ctx.beginPath();
   ctx.ellipse(cx, footY, outerGlowR, outerGlowR * 0.48, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Circle 1 (Outer): clockwise volcanic crimson-gold sigil ring
+  // Circle 1 (Outer): clockwise sigil ring
   ctx.save();
   ctx.translate(cx, footY);
   ctx.scale(1, 0.46);
   ctx.rotate(sec * 1.25);
   const rOuter = tileSize * 0.53;
-  ctx.strokeStyle = `rgba(255, 150, 46, ${(0.78 + pulse * 0.18).toFixed(3)})`;
-  ctx.lineWidth = 2;
-  ctx.setLineDash([7, 4]);
+  ctx.strokeStyle = `rgba(${v.r5Ring1Rgb}, ${(0.78 + pulse * 0.18).toFixed(3)})`;
+  ctx.lineWidth = 2 * s;
+  ctx.setLineDash([7 * s, 4 * s]);
   ctx.beginPath();
   ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
   ctx.stroke();
 
   ctx.setLineDash([]);
-  // 6 blazing ember nodes around outer circle
-  ctx.fillStyle = '#fff5b8';
+  ctx.fillStyle = v.r5NodeHex;
+  const halfNode = nodeSz * 0.5;
   for (let i = 0; i < 6; i++) {
     const a = (i * Math.PI) / 3;
-    ctx.fillRect(Math.cos(a) * rOuter - 2, Math.sin(a) * rOuter - 2, 4, 4);
+    ctx.fillRect(
+      Math.cos(a) * rOuter - halfNode,
+      Math.sin(a) * rOuter - halfNode,
+      nodeSz,
+      nodeSz
+    );
   }
   ctx.restore();
 
-  // Circle 2 (Inner): counter-rotating blazing gold hexagram ring
+  // Circle 2 (Inner): counter-rotating hexagram ring
   ctx.save();
   ctx.translate(cx, footY);
   ctx.scale(1, 0.46);
   ctx.rotate(-sec * 1.65);
   const rInner = tileSize * 0.36;
-  ctx.strokeStyle = `rgba(255, 224, 112, ${(0.75 + pulse * 0.2).toFixed(3)})`;
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = `rgba(${v.r5Ring2Rgb}, ${(0.75 + pulse * 0.2).toFixed(3)})`;
+  ctx.lineWidth = 1.5 * s;
   ctx.beginPath();
   ctx.arc(0, 0, rInner, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Inner counter-rotating arcane triangle
-  ctx.strokeStyle = 'rgba(255, 92, 46, 0.72)';
-  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = `rgba(${v.r5TriRgb}, 0.72)`;
+  ctx.lineWidth = 1.3 * s;
   for (let tri = 0; tri < 2; tri++) {
     ctx.beginPath();
     for (let i = 0; i < 3; i++) {
@@ -544,19 +767,19 @@ export function renderHeroAura(
   }
   ctx.restore();
 
-  // 7 continuously rising blazing ember sparks
+  // 7 continuously rising sparks
   for (let i = 0; i < 7; i++) {
     const p = (sec * 0.78 + i * 0.143) % 1;
     const a = Math.sin(p * Math.PI) * 0.95;
     const sx = cx + Math.sin(sec * 3.1 + i * 1.15) * tileSize * 0.46;
     const sy = footY - p * tileSize * 1.05;
-    const sz = i % 3 === 0 ? 3 : 2;
+    const sz = i % 3 === 0 ? mote3 : mote2;
     ctx.fillStyle =
       i % 3 === 0
-        ? `rgba(255, 245, 180, ${a.toFixed(3)})`
+        ? `rgba(${v.r5SparkA}, ${a.toFixed(3)})`
         : i % 3 === 1
-          ? `rgba(255, 150, 46, ${a.toFixed(3)})`
-          : `rgba(235, 68, 42, ${a.toFixed(3)})`;
+          ? `rgba(${v.r5SparkB}, ${a.toFixed(3)})`
+          : `rgba(${v.r5SparkC}, ${a.toFixed(3)})`;
     ctx.fillRect(Math.round(sx), Math.round(sy), sz, sz);
   }
 
@@ -565,7 +788,8 @@ export function renderHeroAura(
 
 /**
  * Renders the 6-Tier Rank Weapon Slash & Impact VFX at `(cx, cy)` for normalized `progress` (0..1).
- * Exported standalone so showcase/preview canvases can render the exact same live combat VFX.
+ * Supports optional `heroClass` (Berserker crimson-gold flare, Arcanist cyan-emerald mystic rune flare,
+ * Paladin royal-gold/holy flare) while preserving full backwards compatibility.
  */
 export function renderRankSlashEffect(
   ctx: CanvasRenderingContext2D,
@@ -574,15 +798,18 @@ export function renderRankSlashEffect(
   cx: number,
   cy: number,
   tileSize: number,
-  angle: number = -Math.PI / 4
+  angle: number = -Math.PI / 4,
+  heroClass: HeroClassId = DEFAULT_HERO_CLASS
 ): void {
   const p = Math.max(0, Math.min(1, progress));
   const r = clampRank(rank);
+  const v = getClassVfx(heroClass);
+  const s = Math.max(0.75, tileSize / 48);
   const fade = 1 - p * p;
 
   ctx.save();
 
-  // Rank 0 (白铁斜斩): quick crisp iron diagonal slash arc
+  // Rank 0: quick crisp diagonal slash arc
   if (r === 0) {
     ctx.translate(cx, cy);
     ctx.rotate(angle);
@@ -591,14 +818,14 @@ export function renderRankSlashEffect(
     const startA = -Math.PI * 0.45 + p * 0.35;
     const endA = startA + Math.PI * (0.78 - p * 0.42);
     ctx.lineCap = 'round';
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = v.s0Main;
+    ctx.lineWidth = 3 * s;
     ctx.beginPath();
     ctx.arc(0, 0, rad, startA, endA);
     ctx.stroke();
 
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = v.s0Core;
+    ctx.lineWidth = 1.4 * s;
     ctx.beginPath();
     ctx.arc(0, 0, rad * 0.88, startA + 0.1, endA - 0.08);
     ctx.stroke();
@@ -606,7 +833,7 @@ export function renderRankSlashEffect(
     return;
   }
 
-  // Rank 1 (钢银弧光斩): gleaming steel crescent arc + metallic sparks
+  // Rank 1: gleaming crescent arc + tip glint star
   if (r === 1) {
     ctx.translate(cx, cy);
     ctx.rotate(angle);
@@ -616,36 +843,35 @@ export function renderRankSlashEffect(
     const endA = startA + Math.PI * (0.92 - p * 0.45);
     ctx.lineCap = 'round';
 
-    ctx.strokeStyle = 'rgba(203, 213, 225, 0.5)';
-    ctx.lineWidth = 7;
+    ctx.strokeStyle = v.s1Glow;
+    ctx.lineWidth = 7 * s;
     ctx.beginPath();
     ctx.arc(0, 0, rad, startA, endA);
     ctx.stroke();
 
-    ctx.strokeStyle = '#e2edf8';
-    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = v.s1Main;
+    ctx.lineWidth = 3.5 * s;
     ctx.beginPath();
     ctx.arc(0, 0, rad, startA, endA);
     ctx.stroke();
 
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.6 * s;
     ctx.beginPath();
     ctx.arc(0, 0, rad * 0.9, startA + 0.12, endA - 0.1);
     ctx.stroke();
 
-    // Metallic glint ticks
     const tipX = Math.cos(endA) * rad;
     const tipY = Math.sin(endA) * rad;
-    ctx.fillStyle = '#fff7d6';
-    drawFourPointStar(ctx, tipX, tipY, 6 * (1 - p * 0.5), 1.8);
+    ctx.fillStyle = v.s1Star;
+    drawFourPointStar(ctx, tipX, tipY, 6 * s * (1 - p * 0.5), 1.8 * s);
     ctx.fill();
 
     ctx.restore();
     return;
   }
 
-  // Rank 2 (苍蓝月牙剑气): wide ice-cyan crescent sword-wave + frost crystal glints
+  // Rank 2: wide crescent sword-wave + sparkling glints
   if (r === 2) {
     ctx.translate(cx, cy);
     ctx.rotate(angle);
@@ -655,84 +881,75 @@ export function renderRankSlashEffect(
     const endA = startA + Math.PI * (1.1 - p * 0.38);
     ctx.lineCap = 'round';
 
-    // Outer icy cyan bloom
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-    ctx.lineWidth = 11 * (1 - p * 0.35);
+    ctx.strokeStyle = v.s2Glow;
+    ctx.lineWidth = 11 * s * (1 - p * 0.35);
     ctx.beginPath();
     ctx.arc(0, 0, rad, startA, endA);
     ctx.stroke();
 
-    // Vivid sky-cyan sword wave
-    ctx.strokeStyle = '#5cc4ff';
-    ctx.lineWidth = 5 * (1 - p * 0.25);
+    ctx.strokeStyle = v.s2Main;
+    ctx.lineWidth = 5 * s * (1 - p * 0.25);
     ctx.beginPath();
     ctx.arc(0, 0, rad, startA, endA);
     ctx.stroke();
 
-    // Razor white ice edge
-    ctx.strokeStyle = '#effcff';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = v.s2Edge;
+    ctx.lineWidth = 2.2 * s;
     ctx.beginPath();
     ctx.arc(0, 0, rad * 0.93, startA + 0.1, endA - 0.08);
     ctx.stroke();
 
-    // Frost diamond sparkles along arc
     for (let i = 0; i < 3; i++) {
       const a = startA + ((endA - startA) * (i + 0.5)) / 3;
-      const sx = Math.cos(a) * (rad + 4 * p);
-      const sy = Math.sin(a) * (rad + 4 * p);
-      ctx.fillStyle = '#d6f8ff';
-      drawFourPointStar(ctx, sx, sy, 5 * (1 - p * 0.4), 1.6, p * 2);
+      const sx = Math.cos(a) * (rad + 4 * s * p);
+      const sy = Math.sin(a) * (rad + 4 * s * p);
+      ctx.fillStyle = v.s2Star;
+      drawFourPointStar(ctx, sx, sy, 5 * s * (1 - p * 0.4), 1.6 * s, p * 2);
       ctx.fill();
     }
     ctx.restore();
     return;
   }
 
-  // Rank 3 (黄金十字双斩): golden double X-cross slash + expanding shockwave ring
+  // Rank 3: double X-cross slash + expanding shockwave ring
   if (r === 3) {
     const len = tileSize * (0.48 + p * 0.14);
     ctx.globalAlpha = fade;
 
-    // Expanding golden ring
-    ctx.strokeStyle = `rgba(245, 196, 73, ${(0.65 * (1 - p)).toFixed(3)})`;
-    ctx.lineWidth = 2.4 * (1 - p * 0.5);
+    ctx.strokeStyle = `rgba(${v.s3RingRgb}, ${(0.65 * (1 - p)).toFixed(3)})`;
+    ctx.lineWidth = 2.4 * s * (1 - p * 0.5);
     ctx.beginPath();
     ctx.arc(cx, cy, tileSize * (0.18 + p * 0.48), 0, Math.PI * 2);
     ctx.stroke();
 
-    // Cross Blade 1 (\) & Cross Blade 2 (/)
     const slashes = [
       { a: Math.PI / 4, phase: Math.min(1, p * 1.4) },
       { a: -Math.PI / 4, phase: Math.max(0, Math.min(1, (p - 0.14) * 1.4)) },
     ];
-    for (const s of slashes) {
-      if (s.phase <= 0) continue;
-      const curLen = len * Math.sin(Math.min(1, s.phase * 1.25) * (Math.PI / 2));
+    for (const sl of slashes) {
+      if (sl.phase <= 0) continue;
+      const curLen = len * Math.sin(Math.min(1, sl.phase * 1.25) * (Math.PI / 2));
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.rotate(s.a);
+      ctx.rotate(sl.a);
 
-      // Outer gold glow
-      ctx.strokeStyle = 'rgba(245, 196, 73, 0.55)';
-      ctx.lineWidth = 9 * (1 - p * 0.45);
+      ctx.strokeStyle = v.s3Glow;
+      ctx.lineWidth = 9 * s * (1 - p * 0.45);
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(-curLen, 0);
       ctx.lineTo(curLen, 0);
       ctx.stroke();
 
-      // Core royal gold
-      ctx.strokeStyle = '#ffd966';
-      ctx.lineWidth = 4.2 * (1 - p * 0.4);
+      ctx.strokeStyle = v.s3Main;
+      ctx.lineWidth = 4.2 * s * (1 - p * 0.4);
       ctx.beginPath();
       ctx.moveTo(-curLen, 0);
       ctx.lineTo(curLen, 0);
       ctx.stroke();
 
-      // White hot core
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.8 * s;
       ctx.beginPath();
       ctx.moveTo(-curLen * 0.82, 0);
       ctx.lineTo(curLen * 0.82, 0);
@@ -740,8 +957,7 @@ export function renderRankSlashEffect(
       ctx.restore();
     }
 
-    // Center golden impact star
-    ctx.fillStyle = '#fff8cf';
+    ctx.fillStyle = v.s3Star;
     drawFourPointStar(ctx, cx, cy, tileSize * 0.24 * (1 - p * 0.5), tileSize * 0.06, p * 0.8);
     ctx.fill();
 
@@ -749,7 +965,7 @@ export function renderRankSlashEffect(
     return;
   }
 
-  // Rank 4 (圣光十字审判): heavenly golden-cyan pillar of light + 4-point star flare!
+  // Rank 4: descending judgment pillar of class radiance + 4-point star flare!
   if (r === 4) {
     const beamFade = p < 0.2 ? p / 0.2 : 1 - (p - 0.2) / 0.8;
     const beamW = tileSize * (0.52 * (1 - p * 0.45));
@@ -758,27 +974,24 @@ export function renderRankSlashEffect(
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    // Heavenly vertical light column descending onto monster tile
     const colGrad = ctx.createLinearGradient(cx - beamW, cy, cx + beamW, cy);
-    colGrad.addColorStop(0, 'rgba(126, 238, 255, 0)');
-    colGrad.addColorStop(0.28, `rgba(126, 238, 255, ${(0.45 * beamFade).toFixed(3)})`);
-    colGrad.addColorStop(0.5, `rgba(255, 250, 214, ${(0.88 * beamFade).toFixed(3)})`);
-    colGrad.addColorStop(0.72, `rgba(245, 203, 80, ${(0.45 * beamFade).toFixed(3)})`);
-    colGrad.addColorStop(1, 'rgba(245, 203, 80, 0)');
+    colGrad.addColorStop(0, `rgba(${v.s4EdgeRgb}, 0)`);
+    colGrad.addColorStop(0.28, `rgba(${v.s4EdgeRgb}, ${(0.45 * beamFade).toFixed(3)})`);
+    colGrad.addColorStop(0.5, `rgba(${v.s4CoreRgb}, ${(0.88 * beamFade).toFixed(3)})`);
+    colGrad.addColorStop(0.72, `rgba(${v.s4MidRgb}, ${(0.45 * beamFade).toFixed(3)})`);
+    colGrad.addColorStop(1, `rgba(${v.s4MidRgb}, 0)`);
     ctx.fillStyle = colGrad;
     ctx.fillRect(cx - beamW, pillarTop, beamW * 2, tileSize * 2.85);
 
-    // Radiant ground holy judgment ring
-    ctx.strokeStyle = `rgba(126, 238, 255, ${(0.8 * (1 - p)).toFixed(3)})`;
-    ctx.lineWidth = 2.8 * (1 - p * 0.5);
+    ctx.strokeStyle = `rgba(${v.s4EdgeRgb}, ${(0.8 * (1 - p)).toFixed(3)})`;
+    ctx.lineWidth = 2.8 * s * (1 - p * 0.5);
     ctx.beginPath();
     ctx.arc(cx, cy, tileSize * (0.2 + p * 0.56), 0, Math.PI * 2);
     ctx.stroke();
 
-    // Sacred horizontal + vertical cross judgment beams
     const arm = tileSize * (0.58 + p * 0.18);
-    ctx.strokeStyle = `rgba(255, 240, 166, ${(0.85 * fade).toFixed(3)})`;
-    ctx.lineWidth = 5 * (1 - p * 0.5);
+    ctx.strokeStyle = `rgba(${v.s4ArmRgb}, ${(0.85 * fade).toFixed(3)})`;
+    ctx.lineWidth = 5 * s * (1 - p * 0.5);
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(cx - arm, cy);
@@ -787,8 +1000,7 @@ export function renderRankSlashEffect(
     ctx.lineTo(cx, cy + arm * 0.9);
     ctx.stroke();
 
-    // Blazing 4-point celestial star flare
-    ctx.fillStyle = `rgba(255, 255, 245, ${(0.95 * fade).toFixed(3)})`;
+    ctx.fillStyle = `rgba(255, 255, 248, ${(0.95 * fade).toFixed(3)})`;
     drawFourPointStar(
       ctx,
       cx,
@@ -804,30 +1016,27 @@ export function renderRankSlashEffect(
     return;
   }
 
-  // Rank 5 (终焉裂空双焰斩): colossal crimson-gold dual ember cleave + fiery shockwave ring!
+  // Rank 5: colossal sovereign dual crescent cleave + fiery/crimson/astral shockwave ring!
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
 
-  // Scorched crimson-gold radial impact flash
   const blastR = tileSize * (0.35 + p * 0.65);
-  const blastGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, blastR);
-  blastGrad.addColorStop(0, `rgba(255, 248, 200, ${(0.85 * fade).toFixed(3)})`);
-  blastGrad.addColorStop(0.42, `rgba(255, 145, 42, ${(0.62 * fade).toFixed(3)})`);
-  blastGrad.addColorStop(0.75, `rgba(230, 50, 36, ${(0.35 * fade).toFixed(3)})`);
-  blastGrad.addColorStop(1, 'rgba(230, 50, 36, 0)');
+  const blastGrad = ctx.createRadialGradient(cx, cy, 2 * s, cx, cy, blastR);
+  blastGrad.addColorStop(0, `rgba(${v.s5CoreRgb}, ${(0.85 * fade).toFixed(3)})`);
+  blastGrad.addColorStop(0.42, `rgba(${v.s5MidRgb}, ${(0.62 * fade).toFixed(3)})`);
+  blastGrad.addColorStop(0.75, `rgba(${v.s5OuterRgb}, ${(0.35 * fade).toFixed(3)})`);
+  blastGrad.addColorStop(1, `rgba(${v.s5OuterRgb}, 0)`);
   ctx.fillStyle = blastGrad;
   ctx.beginPath();
   ctx.arc(cx, cy, blastR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Expanding fiery shockwave ring
-  ctx.strokeStyle = `rgba(255, 166, 56, ${(0.9 * (1 - p)).toFixed(3)})`;
-  ctx.lineWidth = 4 * (1 - p * 0.6);
+  ctx.strokeStyle = `rgba(${v.s5RingRgb}, ${(0.9 * (1 - p)).toFixed(3)})`;
+  ctx.lineWidth = 4 * s * (1 - p * 0.6);
   ctx.beginPath();
   ctx.arc(cx, cy, tileSize * (0.22 + p * 0.68), 0, Math.PI * 2);
   ctx.stroke();
 
-  // Twin colossal crimson-gold crescent cleaves tearing an X-fissure
   for (let side = 0; side < 2; side++) {
     ctx.save();
     ctx.translate(cx, cy);
@@ -838,32 +1047,28 @@ export function renderRankSlashEffect(
     ctx.lineCap = 'round';
     ctx.globalAlpha = fade;
 
-    // Crimson molten fire trail
-    ctx.strokeStyle = 'rgba(230, 52, 36, 0.72)';
-    ctx.lineWidth = 13 * (1 - p * 0.45);
+    ctx.strokeStyle = v.s5Trail;
+    ctx.lineWidth = 13 * s * (1 - p * 0.45);
     ctx.beginPath();
     ctx.arc(0, 0, arcR, startA, endA);
     ctx.stroke();
 
-    // Blazing ember gold wave
-    ctx.strokeStyle = '#ff9d2e';
-    ctx.lineWidth = 6.5 * (1 - p * 0.35);
+    ctx.strokeStyle = v.s5Wave;
+    ctx.lineWidth = 6.5 * s * (1 - p * 0.35);
     ctx.beginPath();
     ctx.arc(0, 0, arcR, startA, endA);
     ctx.stroke();
 
-    // Incandescent white-gold core edge
-    ctx.strokeStyle = '#fff8cf';
-    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = v.s5Edge;
+    ctx.lineWidth = 2.6 * s;
     ctx.beginPath();
     ctx.arc(0, 0, arcR * 0.94, startA + 0.08, endA - 0.08);
     ctx.stroke();
     ctx.restore();
   }
 
-  // Central blazing sovereign cross-flare
   ctx.globalAlpha = fade;
-  ctx.fillStyle = '#fff8cf';
+  ctx.fillStyle = v.s5Edge;
   drawFourPointStar(
     ctx,
     cx,
@@ -895,6 +1100,7 @@ export class CanvasRenderer {
   private previewResolver: CombatPreviewResolver | null = null;
   private hoverTile: GridPos | null = null;
   private heroRankOverride: HeroRank | null = null;
+  private heroClass: HeroClassId = DEFAULT_HERO_CLASS;
 
   private rafId: number | null = null;
   private running: boolean = false;
@@ -927,13 +1133,17 @@ export class CanvasRenderer {
     }
     this.ctx = ctx;
     this.atlas = options.atlas ?? defaultSpriteAtlas;
-    this.tileSize = options.tileSize ?? 48;
+    this.tileSize = options.tileSize ?? DEFAULT_TILE_SIZE;
     this.showDamageBadges = options.showDamageBadges ?? true;
     this.monsters = options.monsters ?? null;
     this.previewResolver = options.getCombatPreview ?? null;
 
     this.initAmbientEmbers();
     this.resize(this.tileSize);
+  }
+
+  private getScale(): number {
+    return Math.max(0.75, this.tileSize / 48);
   }
 
   private initAmbientEmbers(): void {
@@ -956,16 +1166,17 @@ export class CanvasRenderer {
     }
   }
 
-  /** Configure logical tile size and crisp DPR backing buffer. */
+  /** Configure logical tile size and crisp DPR backing buffer (caps DPR=1 when tileSize >= 96). */
   public resize(tileSize?: number): void {
     if (tileSize !== undefined && tileSize > 0) {
       this.tileSize = Math.round(tileSize);
     }
     const logicalSize = this.tileSize * GRID_SIZE;
-    this.dpr =
+    const rawDpr =
       typeof window !== 'undefined'
         ? Math.min(2, Math.max(1, window.devicePixelRatio || 1))
         : 1;
+    this.dpr = this.tileSize >= 96 ? 1 : rawDpr;
 
     const targetW = Math.round(logicalSize * this.dpr);
     const targetH = Math.round(logicalSize * this.dpr);
@@ -975,6 +1186,10 @@ export class CanvasRenderer {
     }
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = false;
+  }
+
+  public getTileSize(): number {
+    return this.tileSize;
   }
 
   public getLogicalSize(): number {
@@ -999,6 +1214,17 @@ export class CanvasRenderer {
     const s = state ?? this.state;
     if (!s) return 0;
     return computeHeroRank(s.player);
+  }
+
+  /** Set the active Hero Class used for sprites, auras, afterimages, and weapon slashes. */
+  public setHeroClass(heroClass: HeroClassId): void {
+    this.heroClass = heroClass;
+  }
+
+  public getActiveHeroClass(state?: GameState | null): HeroClassId {
+    const s = state ?? this.state;
+    if (s?.player.heroClass) return s.player.heroClass;
+    return this.heroClass;
   }
 
   public setShowDamageBadges(show: boolean): void {
@@ -1045,6 +1271,8 @@ export class CanvasRenderer {
     }
 
     const t = now();
+    const heroClass = state.player.heroClass ?? DEFAULT_HERO_CLASS;
+    this.heroClass = heroClass;
     const rank = this.getActiveHeroRank(state);
     const floorData = state.floors[state.floor];
     const theme: ActTheme = floorData?.theme ?? 'act1';
@@ -1067,7 +1295,7 @@ export class CanvasRenderer {
           startTime: t,
           durationMs: 85,
         };
-        // Spawn Rank movement afterimage trails (Rank 2 ice-cyan, Rank 4 divine light, Rank 5 blazing ember!)
+        // Spawn Rank & Class movement afterimage trails (Rank 2, 4, 5)
         this.spawnStepTrail(
           this.lastHeroPos.x,
           this.lastHeroPos.y,
@@ -1075,6 +1303,7 @@ export class CanvasRenderer {
           state.playerPos.y,
           state.playerFacing,
           rank,
+          heroClass,
           theme,
           t
         );
@@ -1096,42 +1325,46 @@ export class CanvasRenderer {
     toY: number,
     facing: Direction,
     rank: HeroRank,
+    heroClass: HeroClassId,
     theme: ActTheme,
     t: number
   ): void {
+    const v = getClassVfx(heroClass);
     if (rank === 2) {
       this.afterimages.push({
         x: fromX,
         y: fromY,
         facing,
         rank,
+        heroClass,
         theme,
-        tintColor: 'rgba(92, 196, 255, 0.52)',
+        tintColor: `rgba(${v.r2CoreRgb}, 0.52)`,
         startTime: t,
         durationMs: 240,
       });
-      this.spawnBurst(fromX, fromY, '#80e5ff', 4, 'diamond');
+      this.spawnBurst(fromX, fromY, v.s2Main, 4, 'diamond');
     } else if (rank === 4) {
       this.afterimages.push({
         x: fromX,
         y: fromY,
         facing,
         rank,
+        heroClass,
         theme,
-        tintColor: 'rgba(198, 248, 255, 0.56)',
+        tintColor: `rgba(${v.r4MidRgb}, 0.54)`,
         startTime: t,
         durationMs: 280,
       });
-      this.spawnBurst(fromX, fromY, '#fff3b0', 5, 'star');
+      this.spawnBurst(fromX, fromY, v.s3Star, 5, 'star');
     } else if (rank === 5) {
-      // Twin blazing ember-gold flame afterimages + fiery trail sparks!
       this.afterimages.push({
         x: fromX,
         y: fromY,
         facing,
         rank,
+        heroClass,
         theme,
-        tintColor: 'rgba(255, 138, 38, 0.65)',
+        tintColor: `rgba(${v.r5MidRgb}, 0.65)`,
         startTime: t,
         durationMs: 320,
       });
@@ -1140,13 +1373,14 @@ export class CanvasRenderer {
         y: (fromY + toY) * 0.5,
         facing,
         rank,
+        heroClass,
         theme,
-        tintColor: 'rgba(255, 224, 112, 0.45)',
+        tintColor: `rgba(${v.r5Ring2Rgb}, 0.45)`,
         startTime: t + 25,
         durationMs: 260,
       });
-      this.spawnBurst(fromX, fromY, '#ff962e', 6, 'diamond');
-      this.spawnBurst(fromX, fromY, '#fff099', 3, 'star');
+      this.spawnBurst(fromX, fromY, v.s5Wave, 6, 'diamond');
+      this.spawnBurst(fromX, fromY, v.s5Edge, 3, 'star');
     }
   }
 
@@ -1223,7 +1457,8 @@ export class CanvasRenderer {
     fromX?: number,
     fromY?: number,
     isBoss: boolean = false,
-    heroRank?: HeroRank
+    heroRank?: HeroRank,
+    heroClass?: HeroClassId
   ): void {
     let angle = -Math.PI / 4;
     if (fromX !== undefined && fromY !== undefined) {
@@ -1234,12 +1469,14 @@ export class CanvasRenderer {
       }
     }
     const rank = heroRank ?? this.getActiveHeroRank();
+    const cls = heroClass ?? this.getActiveHeroClass();
     const baseDur = rank >= 4 ? 320 : rank >= 2 ? 250 : 195;
     this.slashes.push({
       x: toX,
       y: toY,
       angle,
       rank,
+      heroClass: cls,
       startTime: now(),
       durationMs: isBoss ? baseDur + 70 : baseDur,
       isBoss,
@@ -1248,6 +1485,7 @@ export class CanvasRenderer {
 
   public triggerCrossFlare(x: number, y: number): void {
     const t = now();
+    const s = this.getScale();
     this.crossFlares.push({ x, y, startTime: t, durationMs: 360 });
     this.shockwaves.push({
       x,
@@ -1255,7 +1493,7 @@ export class CanvasRenderer {
       color: '#e6f5ff',
       startRadius: this.tileSize * 0.12,
       endRadius: this.tileSize * 0.72,
-      lineWidth: 2.5,
+      lineWidth: 2.5 * s,
       startTime: t,
       durationMs: 320,
     });
@@ -1270,6 +1508,7 @@ export class CanvasRenderer {
     color?: string
   ): void {
     const t = now();
+    const s = this.getScale();
     const accent = color ?? HERO_RANKS[clampRank(rank)]?.accentColor ?? '#f5c449';
 
     // Tall translucent energy light pillar descending from top of canvas onto Hero
@@ -1289,7 +1528,7 @@ export class CanvasRenderer {
       color: accent,
       startRadius: this.tileSize * 0.15,
       endRadius: this.tileSize * 2.1,
-      lineWidth: 4,
+      lineWidth: 4 * s,
       startTime: t,
       durationMs: 620,
     });
@@ -1299,7 +1538,7 @@ export class CanvasRenderer {
       color: '#fff8d6',
       startRadius: this.tileSize * 0.12,
       endRadius: this.tileSize * 1.55,
-      lineWidth: 2.5,
+      lineWidth: 2.5 * s,
       startTime: t,
       durationMs: 560,
       delayMs: 110,
@@ -1321,13 +1560,14 @@ export class CanvasRenderer {
 
   public triggerLevelUp(x: number, y: number, showText: boolean = true): void {
     const t = now();
+    const s = this.getScale();
     this.shockwaves.push({
       x,
       y,
       color: '#fde047',
       startRadius: this.tileSize * 0.16,
       endRadius: this.tileSize * 1.15,
-      lineWidth: 2.8,
+      lineWidth: 2.8 * s,
       startTime: t,
       durationMs: 440,
     });
@@ -1339,13 +1579,14 @@ export class CanvasRenderer {
 
   public triggerBossDefeatExplosion(x: number, y: number): void {
     const t = now();
+    const s = this.getScale();
     this.shockwaves.push({
       x,
       y,
       color: '#ff962e',
       startRadius: this.tileSize * 0.15,
       endRadius: this.tileSize * 2.2,
-      lineWidth: 4.5,
+      lineWidth: 4.5 * s,
       startTime: t,
       durationMs: 640,
     });
@@ -1355,7 +1596,7 @@ export class CanvasRenderer {
       color: '#fff4bd',
       startRadius: this.tileSize * 0.1,
       endRadius: this.tileSize * 1.6,
-      lineWidth: 3,
+      lineWidth: 3 * s,
       startTime: t,
       durationMs: 560,
       delayMs: 100,
@@ -1372,13 +1613,14 @@ export class CanvasRenderer {
   }
 
   public triggerConvergeRing(x: number, y: number, color: string): void {
+    const s = this.getScale();
     this.shockwaves.push({
       x,
       y,
       color,
       startRadius: this.tileSize * 0.68,
       endRadius: this.tileSize * 0.08,
-      lineWidth: 2.4,
+      lineWidth: 2.4 * s,
       startTime: now(),
       durationMs: 280,
       converge: true,
@@ -1415,21 +1657,22 @@ export class CanvasRenderer {
     shape: 'square' | 'diamond' | 'star' = 'square'
   ): void {
     const t = now();
+    const s = this.getScale();
     const cx = (gridX + 0.5) * this.tileSize;
     const cy = (gridY + 0.5) * this.tileSize;
     for (let i = 0; i < count; i++) {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
-      const speed = 34 + Math.random() * 68;
+      const speed = (34 + Math.random() * 68) * s;
       this.particles.push({
-        x: cx + (Math.random() - 0.5) * 6,
-        y: cy + (Math.random() - 0.5) * 6,
+        x: cx + (Math.random() - 0.5) * 6 * s,
+        y: cy + (Math.random() - 0.5) * 6 * s,
         vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 18,
-        size: 2 + Math.floor(Math.random() * 2.5),
+        vy: Math.sin(angle) * speed - 18 * s,
+        size: (2 + Math.floor(Math.random() * 2.5)) * s,
         color,
         startTime: t,
         durationMs: 320 + Math.random() * 220,
-        gravity: 115,
+        gravity: 115 * s,
         shape,
       });
     }
@@ -1445,21 +1688,22 @@ export class CanvasRenderer {
     shape: 'square' | 'diamond' | 'star' = 'star'
   ): void {
     const t = now();
+    const s = this.getScale();
     const cx = (gridX + 0.5) * this.tileSize;
     const cy = (gridY + 0.5) * this.tileSize;
     for (let i = 0; i < count; i++) {
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.28;
-      const speed = maxSpeed * (0.45 + Math.random() * 0.65);
+      const speed = maxSpeed * (0.45 + Math.random() * 0.65) * s;
       this.particles.push({
         x: cx,
         y: cy,
         vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 22,
-        size: shape === 'star' ? 3.5 : 2.5 + Math.random() * 1.5,
+        vy: Math.sin(angle) * speed - 22 * s,
+        size: (shape === 'star' ? 3.5 : 2.5 + Math.random() * 1.5) * s,
         color,
         startTime: t,
         durationMs: durationMs * (0.75 + Math.random() * 0.45),
-        gravity: 55,
+        gravity: 55 * s,
         shape,
       });
     }
@@ -1509,6 +1753,8 @@ export class CanvasRenderer {
     const heroPos = activeState?.playerPos;
     const facing = activeState?.playerFacing ?? this.lastHeroFacing;
     const currentRank = this.getActiveHeroRank(activeState);
+    const currentClass = this.getActiveHeroClass(activeState);
+    const s = this.getScale();
 
     let hasExplicitFloatingText = false;
     let triggeredAscension = false;
@@ -1539,12 +1785,19 @@ export class CanvasRenderer {
             heroPos?.x,
             heroPos?.y,
             ev.isBoss,
-            rank
+            rank,
+            currentClass
           );
           this.triggerBump(facing, 135);
 
-          // Rank-tiered impact burst particles + shake
-          this.spawnCombatImpactForRank(ev.pos.x, ev.pos.y, rank, ev.isBoss);
+          // Rank-tiered & class-flavored impact burst particles + shake
+          this.spawnCombatImpactForRank(
+            ev.pos.x,
+            ev.pos.y,
+            rank,
+            ev.isBoss,
+            currentClass
+          );
 
           if (hasCross) {
             this.triggerCrossFlare(ev.pos.x, ev.pos.y);
@@ -1554,7 +1807,7 @@ export class CanvasRenderer {
             this.triggerBossDefeatExplosion(ev.pos.x, ev.pos.y);
           }
 
-          // Post-kill heal visual feedback (Rank 3+)
+          // Post-kill heal visual feedback (Rank 3+ or Berserker kill leech)
           if (ev.postKillHeal && ev.postKillHeal > 0 && heroPos) {
             this.spawnBurst(heroPos.x, heroPos.y, '#4ade80', 6, 'star');
             this.addFloatingText(
@@ -1667,7 +1920,7 @@ export class CanvasRenderer {
               color: '#7de8ff',
               startRadius: this.tileSize * 0.15,
               endRadius: this.tileSize * 1.15,
-              lineWidth: 2.5,
+              lineWidth: 2.5 * s,
               startTime: now(),
               durationMs: 420,
             });
@@ -1700,46 +1953,49 @@ export class CanvasRenderer {
     x: number,
     y: number,
     rank: HeroRank,
-    isBoss: boolean
+    isBoss: boolean,
+    heroClass: HeroClassId = this.heroClass
   ): void {
     const t = now();
+    const s = this.getScale();
+    const v = getClassVfx(heroClass);
     switch (rank) {
       case 0:
-        this.spawnBurst(x, y, '#cbd5e1', 7, 'square');
+        this.spawnBurst(x, y, v.s0Main, 7, 'square');
         break;
       case 1:
-        this.spawnBurst(x, y, '#e2edf8', 10, 'diamond');
+        this.spawnBurst(x, y, v.s1Main, 10, 'diamond');
         break;
       case 2:
-        this.spawnBurst(x, y, '#5cc4ff', 12, 'diamond');
-        this.spawnBurst(x, y, '#e0faff', 5, 'star');
+        this.spawnBurst(x, y, v.s2Main, 12, 'diamond');
+        this.spawnBurst(x, y, v.s2Star, 5, 'star');
         break;
       case 3:
-        this.spawnRadialBurst(x, y, '#f5c449', 14, 95, 420, 'star');
+        this.spawnRadialBurst(x, y, v.s3Main, 14, 95, 420, 'star');
         this.triggerShake(isBoss ? 6 : 3.5, 160);
         break;
       case 4:
-        this.spawnRadialBurst(x, y, '#7eeeff', 12, 105, 480, 'star');
-        this.spawnRadialBurst(x, y, '#fff099', 12, 85, 460, 'diamond');
-        this.triggerHitFlash(x, y, 200, 'rgba(255, 250, 214, 0.85)');
+        this.spawnRadialBurst(x, y, v.s2Main, 12, 105, 480, 'star');
+        this.spawnRadialBurst(x, y, v.s3Star, 12, 85, 460, 'diamond');
+        this.triggerHitFlash(x, y, 200, `rgba(${v.s4CoreRgb}, 0.85)`);
         this.triggerShake(isBoss ? 6.5 : 4, 180);
         break;
       case 5:
-        this.spawnRadialBurst(x, y, '#ff962e', 16, 130, 540, 'diamond');
-        this.spawnRadialBurst(x, y, '#fff3a8', 12, 110, 500, 'star');
-        this.spawnRadialBurst(x, y, '#e63724', 10, 85, 440, 'square');
+        this.spawnRadialBurst(x, y, v.s5Wave, 16, 130, 540, 'diamond');
+        this.spawnRadialBurst(x, y, v.s5Edge, 12, 110, 500, 'star');
+        this.spawnRadialBurst(x, y, v.s2Main, 10, 85, 440, 'square');
         this.shockwaves.push({
           x,
           y,
-          color: '#ff962e',
+          color: v.s5Wave,
           startRadius: this.tileSize * 0.14,
           endRadius: this.tileSize * 1.15,
-          lineWidth: 3.2,
+          lineWidth: 3.2 * s,
           startTime: t,
           durationMs: 360,
         });
         this.screenFlashes.push({
-          color: '#ff962e',
+          color: v.s5Wave,
           maxAlpha: 0.14,
           startTime: t,
           durationMs: 200,
@@ -1890,7 +2146,9 @@ export class CanvasRenderer {
               cell.itemId === 'holy_water' ||
               cell.itemId === 'silver_cross' ||
               cell.itemId === 'teleporter';
-            const bob = isRelic ? Math.round(Math.sin(t * 0.005 + x + y) * 1.5) : 0;
+            const bob = isRelic
+              ? Math.round(Math.sin(t * 0.005 + x + y) * (1.5 * this.getScale()))
+              : 0;
             ctx.drawImage(itemSprite, px, py + bob, this.tileSize, this.tileSize);
           }
         }
@@ -2059,10 +2317,12 @@ export class CanvasRenderer {
     t: number,
     monsterId: MonsterId
   ): void {
+    const s = this.getScale();
     const sec = t * 0.001;
     const pulse = 0.5 + 0.5 * Math.sin(sec * 5.2);
     const cx = px + this.tileSize * 0.5;
     const footY = py + this.tileSize * 0.82;
+    const moteSz = Math.max(2, Math.round(2 * s));
 
     let glowColor = 'rgba(240, 184, 64, 0.45)';
     let ringColor = '#f2c144';
@@ -2088,7 +2348,7 @@ export class CanvasRenderer {
 
     ctx.save();
     const radius = this.tileSize * (0.56 + pulse * 0.07);
-    const grad = ctx.createRadialGradient(cx, footY, 2, cx, footY, radius);
+    const grad = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, radius);
     grad.addColorStop(0, glowColor);
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
@@ -2103,8 +2363,8 @@ export class CanvasRenderer {
     ctx.rotate(sec * (monsterId === 'boss_primordial_shadow' ? -1.4 : 0.95));
     ctx.strokeStyle = ringColor;
     ctx.globalAlpha = 0.62 + pulse * 0.22;
-    ctx.lineWidth = 1.8;
-    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 1.8 * s;
+    ctx.setLineDash([6 * s, 4 * s]);
     ctx.beginPath();
     ctx.arc(0, 0, this.tileSize * 0.48, 0, Math.PI * 2);
     ctx.stroke();
@@ -2114,7 +2374,7 @@ export class CanvasRenderer {
       // Secondary counter-spinning inner void ring
       ctx.rotate(sec * 2.8);
       ctx.strokeStyle = '#ff3842';
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.4 * s;
       ctx.beginPath();
       ctx.arc(0, 0, this.tileSize * 0.34, 0, Math.PI * 2);
       ctx.stroke();
@@ -2130,21 +2390,21 @@ export class CanvasRenderer {
       const my = footY - p * this.tileSize * 0.9;
       ctx.globalAlpha = a;
       ctx.fillStyle = moteColor;
-      ctx.fillRect(Math.round(mx), Math.round(my), 2, 2);
+      ctx.fillRect(Math.round(mx), Math.round(my), moteSz, moteSz);
     }
 
     // Occasional crackling void-gold lightning arc on 21F Final Boss
     if (monsterId === 'boss_primordial_shadow' && Math.sin(sec * 17) > 0.72) {
       ctx.globalAlpha = 0.8;
       ctx.strokeStyle = '#ffe280';
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.4 * s;
       const side = Math.sin(sec * 11) > 0 ? 1 : -1;
       const lx = cx + side * this.tileSize * 0.34;
       ctx.beginPath();
       ctx.moveTo(lx, py + this.tileSize * 0.2);
-      ctx.lineTo(lx + side * 4, py + this.tileSize * 0.42);
-      ctx.lineTo(lx - side * 3, py + this.tileSize * 0.6);
-      ctx.lineTo(lx + side * 2, py + this.tileSize * 0.8);
+      ctx.lineTo(lx + side * 4 * s, py + this.tileSize * 0.42);
+      ctx.lineTo(lx - side * 3 * s, py + this.tileSize * 0.6);
+      ctx.lineTo(lx + side * 2 * s, py + this.tileSize * 0.8);
       ctx.stroke();
     }
 
@@ -2164,7 +2424,8 @@ export class CanvasRenderer {
         `hero_${ghost.facing}`,
         ghost.theme,
         0,
-        ghost.rank
+        ghost.rank,
+        ghost.heroClass
       );
       if (!sprite) return false;
 
@@ -2244,32 +2505,46 @@ export class CanvasRenderer {
     const cy = py + this.tileSize * 0.5;
 
     const heroRank = this.getActiveHeroRank(state);
+    const heroClass = this.getActiveHeroClass(state);
+    const v = getClassVfx(heroClass);
 
-    // Dynamic Hero lantern / rank radiance light pool
+    // Dynamic Hero lantern / rank & class radiance light pool
+    const lanternColor =
+      heroRank === 5
+        ? `rgba(${v.r5MidRgb}, 0.26)`
+        : heroRank === 4
+          ? `rgba(${v.r4MidRgb}, 0.24)`
+          : heroRank === 3
+            ? `rgba(${v.r3Rgb}, 0.21)`
+            : heroRank === 2
+              ? `rgba(${v.r2CoreRgb}, 0.18)`
+              : heroClass === 'berserker'
+                ? 'rgba(255, 168, 130, 0.16)'
+                : heroClass === 'arcanist'
+                  ? 'rgba(130, 232, 224, 0.16)'
+                  : 'rgba(255, 206, 130, 0.15)';
+
     lights.push({
       x: cx,
       y: cy,
       radius: this.tileSize * (2.25 + heroRank * 0.16),
-      color:
-        heroRank === 5
-          ? 'rgba(255, 162, 66, 0.26)'
-          : heroRank === 4
-            ? 'rgba(170, 240, 255, 0.24)'
-            : heroRank === 3
-              ? 'rgba(255, 212, 110, 0.21)'
-              : heroRank === 2
-                ? 'rgba(110, 206, 255, 0.18)'
-                : 'rgba(255, 206, 130, 0.15)',
+      color: lanternColor,
       flickerPhase: 0.7,
       flickerAmp: 0.035,
     });
 
-    // Persistent Hero Rank floor aura / rotating magic circles / sparks
-    renderHeroAura(ctx, heroRank, t, cx, cy, this.tileSize);
+    // Persistent Hero Rank & Class floor aura / rotating magic circles / sparks
+    renderHeroAura(ctx, heroRank, t, cx, cy, this.tileSize, heroClass);
 
-    // Crisp 24x24 Rank-Specific Hero Sprite (exact 2x scale onto 48px tile!)
+    // Crisp 24x24 Rank & Class Hero Sprite (exact 4x integer scale at tileSize=96!)
     const heroKey = `hero_${state.playerFacing}`;
-    const heroSprite = this.atlas.getCanvas(heroKey, theme, animFrame, heroRank);
+    const heroSprite = this.atlas.getCanvas(
+      heroKey,
+      theme,
+      animFrame,
+      heroRank,
+      heroClass
+    );
     if (heroSprite) {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(heroSprite, px, py, this.tileSize, this.tileSize);
@@ -2282,28 +2557,30 @@ export class CanvasRenderer {
     gy: number,
     t: number
   ): void {
+    const s = this.getScale();
     const px = gx * this.tileSize;
     const py = gy * this.tileSize;
     const ts = this.tileSize;
+    const pad = Math.max(2, Math.round(2 * s));
     const corner = Math.max(6, Math.round(ts * 0.2));
     const pulse = 0.55 + 0.35 * Math.sin(t * 0.008);
 
     ctx.save();
     ctx.strokeStyle = `rgba(232, 192, 102, ${pulse.toFixed(3)})`;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = Math.max(2, Math.round(2 * s));
     ctx.beginPath();
-    ctx.moveTo(px + 2, py + corner);
-    ctx.lineTo(px + 2, py + 2);
-    ctx.lineTo(px + corner, py + 2);
-    ctx.moveTo(px + ts - corner, py + 2);
-    ctx.lineTo(px + ts - 2, py + 2);
-    ctx.lineTo(px + ts - 2, py + corner);
-    ctx.moveTo(px + ts - 2, py + ts - corner);
-    ctx.lineTo(px + ts - 2, py + ts - 2);
-    ctx.lineTo(px + ts - corner, py + ts - 2);
-    ctx.moveTo(px + corner, py + ts - 2);
-    ctx.lineTo(px + 2, py + ts - 2);
-    ctx.lineTo(px + 2, py + ts - corner);
+    ctx.moveTo(px + pad, py + corner);
+    ctx.lineTo(px + pad, py + pad);
+    ctx.lineTo(px + corner, py + pad);
+    ctx.moveTo(px + ts - corner, py + pad);
+    ctx.lineTo(px + ts - pad, py + pad);
+    ctx.lineTo(px + ts - pad, py + corner);
+    ctx.moveTo(px + ts - pad, py + ts - corner);
+    ctx.lineTo(px + ts - pad, py + ts - pad);
+    ctx.lineTo(px + ts - corner, py + ts - pad);
+    ctx.moveTo(px + corner, py + ts - pad);
+    ctx.lineTo(px + pad, py + ts - pad);
+    ctx.lineTo(px + pad, py + ts - corner);
     ctx.stroke();
     ctx.restore();
   }
@@ -2368,6 +2645,7 @@ export class CanvasRenderer {
     t: number,
     color: string
   ): void {
+    const s = this.getScale();
     const sec = t * 0.001;
     ctx.save();
     ctx.fillStyle = color;
@@ -2379,8 +2657,9 @@ export class CanvasRenderer {
       const x = (e.x + Math.sin(sec * 1.4 + e.driftPhase) * e.driftAmp) * size;
       const y = e.y * size;
       const shimmer = 0.55 + 0.45 * Math.sin(sec * 4.2 + e.driftPhase);
+      const sz = Math.max(1.5, e.size * s);
       ctx.globalAlpha = e.alpha * shimmer;
-      ctx.fillRect(Math.round(x), Math.round(y), e.size, e.size);
+      ctx.fillRect(Math.round(x), Math.round(y), sz, sz);
     }
     ctx.restore();
   }
@@ -2414,6 +2693,7 @@ export class CanvasRenderer {
 
   private drawAscensionPillars(ctx: CanvasRenderingContext2D, t: number): void {
     if (this.ascensionPillars.length === 0) return;
+    const s = this.getScale();
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
@@ -2442,7 +2722,7 @@ export class CanvasRenderer {
 
       // Radiant floor flare at the Hero's feet
       const floorR = this.tileSize * (0.95 * (1 - p * 0.2));
-      const floorGrad = ctx.createRadialGradient(cx, footY, 2, cx, footY, floorR);
+      const floorGrad = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, floorR);
       floorGrad.addColorStop(0, '#ffffff');
       floorGrad.addColorStop(0.45, pillar.color);
       floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -2459,6 +2739,7 @@ export class CanvasRenderer {
 
   private drawHitFlashes(ctx: CanvasRenderingContext2D, t: number): void {
     if (this.hitFlashes.length === 0) return;
+    const pad = Math.max(2, Math.round(2 * this.getScale()));
     ctx.save();
     this.hitFlashes = this.hitFlashes.filter((f) => {
       const p = (t - f.startTime) / f.durationMs;
@@ -2468,7 +2749,7 @@ export class CanvasRenderer {
       const py = f.y * this.tileSize;
       ctx.globalAlpha = alpha;
       ctx.fillStyle = f.color;
-      ctx.fillRect(px + 2, py + 2, this.tileSize - 4, this.tileSize - 4);
+      ctx.fillRect(px + pad, py + pad, this.tileSize - pad * 2, this.tileSize - pad * 2);
       return true;
     });
     ctx.restore();
@@ -2476,18 +2757,28 @@ export class CanvasRenderer {
 
   private drawSlashes(ctx: CanvasRenderingContext2D, t: number): void {
     if (this.slashes.length === 0) return;
-    this.slashes = this.slashes.filter((s) => {
-      const p = (t - s.startTime) / s.durationMs;
+    this.slashes = this.slashes.filter((sl) => {
+      const p = (t - sl.startTime) / sl.durationMs;
       if (p >= 1) return false;
-      const cx = (s.x + 0.5) * this.tileSize;
-      const cy = (s.y + 0.5) * this.tileSize;
-      renderRankSlashEffect(ctx, s.rank, p, cx, cy, this.tileSize, s.angle);
+      const cx = (sl.x + 0.5) * this.tileSize;
+      const cy = (sl.y + 0.5) * this.tileSize;
+      renderRankSlashEffect(
+        ctx,
+        sl.rank,
+        p,
+        cx,
+        cy,
+        this.tileSize,
+        sl.angle,
+        sl.heroClass
+      );
       return true;
     });
   }
 
   private drawCrossFlares(ctx: CanvasRenderingContext2D, t: number): void {
     if (this.crossFlares.length === 0) return;
+    const s = this.getScale();
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     this.crossFlares = this.crossFlares.filter((cf) => {
@@ -2503,7 +2794,7 @@ export class CanvasRenderer {
       ctx.globalAlpha = fade;
 
       ctx.strokeStyle = 'rgba(200, 240, 255, 0.72)';
-      ctx.lineWidth = 7 * (1 - p * 0.45);
+      ctx.lineWidth = 7 * s * (1 - p * 0.45);
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(cx, cy - armV);
@@ -2513,7 +2804,7 @@ export class CanvasRenderer {
       ctx.stroke();
 
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.6 * s;
       ctx.beginPath();
       ctx.moveTo(cx, cy - armV * 0.9);
       ctx.lineTo(cx, cy + armV);
@@ -2595,22 +2886,26 @@ export class CanvasRenderer {
     const borderColor = SEVERITY_BORDERS[preview.severity];
 
     const ts = this.tileSize;
-    const fontSize = Math.max(10, Math.round(ts * 0.24));
+    const fontSize = Math.max(10, Math.round(ts * 0.27));
     ctx.save();
     ctx.font = `700 ${fontSize}px ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace`;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'center';
 
     const measured = ctx.measureText(label);
-    const padX = Math.max(3, Math.round(ts * 0.08));
-    const pillH = Math.max(13, Math.round(fontSize + 4));
-    const pillW = Math.max(pillH, Math.ceil(measured.width) + padX * 2);
+    const padX = Math.max(3, Math.round(ts * 0.085));
+    const pillH = Math.max(13, Math.round(fontSize + Math.max(4, ts * 0.085)));
+    const pillW = Math.min(
+      Math.round(ts * 0.94),
+      Math.max(pillH, Math.ceil(measured.width) + padX * 2)
+    );
 
-    const pillX = Math.round((gx + 1) * ts - pillW - 2);
-    const pillY = Math.round((gy + 1) * ts - pillH - 2);
-    const r = 3;
+    const margin = Math.max(2, Math.round(ts * 0.035));
+    const pillX = Math.round((gx + 1) * ts - pillW - margin);
+    const pillY = Math.round((gy + 1) * ts - pillH - margin);
+    const r = Math.max(3, Math.round(ts * 0.06));
 
-    ctx.fillStyle = 'rgba(11, 10, 14, 0.9)';
+    ctx.fillStyle = 'rgba(11, 10, 14, 0.92)';
     ctx.beginPath();
     ctx.moveTo(pillX + r, pillY);
     ctx.lineTo(pillX + pillW - r, pillY);
@@ -2630,13 +2925,14 @@ export class CanvasRenderer {
     ctx.fill();
 
     ctx.strokeStyle = borderColor;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = Math.max(1, ts * 0.022);
     ctx.stroke();
 
     const textX = pillX + pillW * 0.5;
-    const textY = pillY + pillH * 0.5 + 0.5;
+    const textY = pillY + pillH * 0.5 + Math.max(0.5, ts * 0.01);
+    const shadowOff = Math.max(1, Math.round(ts * 0.02));
     ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.fillText(label, textX, textY + 1);
+    ctx.fillText(label, textX, textY + shadowOff);
     ctx.fillStyle = textColor;
     ctx.fillText(label, textX, textY);
     ctx.restore();
@@ -2648,7 +2944,10 @@ export class CanvasRenderer {
     t: number
   ): void {
     if (this.popups.length === 0) return;
-    const baseFontSize = Math.max(12, Math.round(this.tileSize * 0.28));
+    const baseFontSize = Math.max(12, Math.round(this.tileSize * 0.29));
+    const edgeMargin = Math.max(8, Math.round(this.tileSize * 0.16));
+    const minTopY = Math.max(14, Math.round(this.tileSize * 0.3));
+    const strokeW = Math.max(3.5, Math.round(this.tileSize * 0.075));
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -2664,12 +2963,12 @@ export class CanvasRenderer {
       ctx.font = `800 ${fontSize}px system-ui, -apple-system, "PingFang SC", "Noto Sans SC", monospace`;
 
       const rawX = (p.x + 0.5) * this.tileSize;
-      const halfW = ctx.measureText(p.text).width * 0.5 + 8;
+      const halfW = ctx.measureText(p.text).width * 0.5 + edgeMargin;
       const clampedX = Math.max(halfW, Math.min(canvasSize - halfW, rawX));
-      const drawY = Math.max(14, (p.y + 0.22) * this.tileSize - rise);
+      const drawY = Math.max(minTopY, (p.y + 0.22) * this.tileSize - rise);
 
       ctx.globalAlpha = alpha;
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = strokeW;
       ctx.strokeStyle = 'rgba(10, 9, 13, 0.92)';
       ctx.strokeText(p.text, clampedX, drawY);
       ctx.fillStyle = p.color;
@@ -2687,7 +2986,7 @@ export class CanvasRenderer {
       return { x: 0, y: 0 };
     }
     const decay = (1 - progress) * (1 - progress);
-    const amp = this.shake.intensity * decay;
+    const amp = this.shake.intensity * this.getScale() * decay;
     return {
       x: Math.round((Math.random() * 2 - 1) * amp),
       y: Math.round((Math.random() * 2 - 1) * amp),

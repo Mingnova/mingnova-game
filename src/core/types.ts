@@ -9,6 +9,8 @@ export const SAVE_VERSION = 1;
 
 export type ActTheme = 'act1' | 'act2' | 'act3';
 
+export type BgmTrack = 'act1' | 'act2' | 'act3' | 'boss' | 'victory';
+
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
 export type MonsterTrait = 'first_strike' | 'double_hit' | 'magic' | 'vampire';
@@ -107,6 +109,7 @@ export interface KeyInventory {
 }
 
 export interface PlayerStats {
+  heroClass?: HeroClassId;
   hp: number;
   atk: number;
   def: number;
@@ -208,6 +211,168 @@ export interface FloorData {
   subtitle?: string;
   /** Optional dialogue ID triggered automatically the first time the player enters this floor */
   onEnterDialogueId?: string;
+}
+
+export type HeroClassId = 'paladin' | 'berserker' | 'arcanist';
+
+export const DEFAULT_HERO_CLASS: HeroClassId = 'paladin';
+
+export interface HeroClassDef {
+  id: HeroClassId;
+  name: string;
+  enName: string;
+  tagline: string;
+  accentColor: string;
+  glowColor: string;
+  startingStats: {
+    hp: number;
+    atk: number;
+    def: number;
+    keys: {
+      yellow: number;
+      blue: number;
+      red: number;
+    };
+  };
+  /** Flat extra physical damage reduction per monster hit (non-magic) */
+  extraPhysReduce: number;
+  /** Extra DEF gained from each blue gem */
+  blueGemBonus: number;
+  /** Extra ATK gained from each red gem */
+  redGemBonus: number;
+  /** Multiplier applied to map potion healing (potion_red / potion_blue / potion_big) */
+  potionMult: number;
+  /** Multiplier applied to Hero Rank post-kill healing */
+  postKillHealMult: number;
+  /** Round 1 damage multiplier (> 1 triggers boosted first-hit burst, rounded up) */
+  firstHitMult: number;
+  /** Fraction of monster max HP leeched on victory (requires surviving combat first) */
+  killLeechRate: number;
+  /** Flat penalty subtracted from shop DEF gains (clamped >= 1) */
+  shopDefPenalty: number;
+  /** Fraction of player DEF applied to mitigate magic attacks (floored) */
+  magicDefRatio: number;
+  /** Multiplier applied to gold earned from defeating monsters (rounded up) */
+  goldMult: number;
+  /** Multiplier applied to EXP earned from defeating monsters (rounded up) */
+  expMult: number;
+  /** Discount multiplier for gold-currency shops (e.g. 0.85 = 15% off, rounded to nearest >= 1) */
+  goldShopDiscount: number;
+  perkSummary: readonly string[];
+  tradeoffSummary: string;
+}
+
+export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
+  paladin: {
+    id: 'paladin',
+    name: '圣殿骑士',
+    enName: 'Temple Paladin',
+    tagline: '铁壁减伤 · 圣盾续航',
+    accentColor: '#e6c675',
+    glowColor: 'rgba(230,198,117,0.45)',
+    startingStats: {
+      hp: 1000,
+      atk: 10,
+      def: 10,
+      keys: { yellow: 1, blue: 0, red: 0 },
+    },
+    extraPhysReduce: 2,
+    blueGemBonus: 1,
+    redGemBonus: 0,
+    potionMult: 1.2,
+    postKillHealMult: 1.25,
+    firstHitMult: 1,
+    killLeechRate: 0,
+    shopDefPenalty: 0,
+    magicDefRatio: 0,
+    goldMult: 1,
+    expMult: 1,
+    goldShopDiscount: 1,
+    perkSummary: [
+      '圣盾誓约：常驻物理减伤额外 -2',
+      '蓝宝石 +4 防，地图血瓶回血 +20%',
+      '境界战后回血额外 +25%',
+    ],
+    tradeoffSummary: '前期输出偏平，应对魔攻怪需堆血或抢剑速杀',
+  },
+  berserker: {
+    id: 'berserker',
+    name: '猩红剑豪',
+    enName: 'Crimson Blade',
+    tagline: '居合首击 · 斩杀吸血',
+    accentColor: '#f87171',
+    glowColor: 'rgba(248,113,113,0.48)',
+    startingStats: {
+      hp: 880,
+      atk: 14,
+      def: 6,
+      keys: { yellow: 1, blue: 0, red: 0 },
+    },
+    extraPhysReduce: 0,
+    blueGemBonus: 0,
+    redGemBonus: 1,
+    potionMult: 1,
+    postKillHealMult: 1,
+    firstHitMult: 1.6,
+    killLeechRate: 0.08,
+    shopDefPenalty: 1,
+    magicDefRatio: 0,
+    goldMult: 1,
+    expMult: 1,
+    goldShopDiscount: 1,
+    perkSummary: [
+      '居合首击：每战第 1 击造成 1.6× 伤害（向上取整）',
+      '红宝石 +4 攻，斩杀立即吸取怪物 8% 最大生命',
+      '高初始攻击（14 攻），轻松一刀秒杀先攻脆皮',
+    ],
+    tradeoffSummary: '初始血防偏低，商店每次加防-1',
+  },
+  arcanist: {
+    id: 'arcanist',
+    name: '秘法游侠',
+    enName: 'Arcane Ranger',
+    tagline: '防抗魔攻 · 滚雪球经济',
+    accentColor: '#38bdf8',
+    glowColor: 'rgba(56,189,248,0.48)',
+    startingStats: {
+      hp: 920,
+      atk: 11,
+      def: 9,
+      keys: { yellow: 2, blue: 1, red: 0 },
+    },
+    extraPhysReduce: 0,
+    blueGemBonus: 0,
+    redGemBonus: 0,
+    potionMult: 1,
+    postKillHealMult: 1,
+    firstHitMult: 1,
+    killLeechRate: 0,
+    shopDefPenalty: 0,
+    magicDefRatio: 0.5,
+    goldMult: 1.25,
+    expMult: 1.2,
+    goldShopDiscount: 0.85,
+    perkSummary: [
+      '秘法魔抗：50% 防御力可抵消【魔攻】伤害',
+      '击杀金币 +25%、经验 +20%，金币商店 85 折',
+      '开局额外携带钥匙（2 黄 1 蓝），前期抢开宝库',
+    ],
+    tradeoffSummary: '无额外物理减伤与吸血，需借经济优势滚雪球',
+  },
+};
+
+export const HERO_CLASS_LIST: readonly HeroClassDef[] = [
+  HERO_CLASSES.paladin,
+  HERO_CLASSES.berserker,
+  HERO_CLASSES.arcanist,
+] as const;
+
+export function isValidHeroClass(id: unknown): id is HeroClassId {
+  return id === 'paladin' || id === 'berserker' || id === 'arcanist';
+}
+
+export function getHeroClassDef(id?: HeroClassId): HeroClassDef {
+  return id && HERO_CLASSES[id] ? HERO_CLASSES[id] : HERO_CLASSES.paladin;
 }
 
 export type HeroRank = 0 | 1 | 2 | 3 | 4 | 5;
@@ -445,18 +610,85 @@ export interface CombatPreview {
   severity: CombatSeverity;
   nextAtkThreshold: AtkThreshold | null;
   nextDefThreshold: DefThreshold | null;
+  /** Active Hero Class used for this combat calculation */
+  heroClass: HeroClassId;
   /** Active Hero Rank (0..5) used for this combat calculation */
   heroRank: HeroRank;
   /** Whether Silver Cross 2x bonus applies against this undead/demon monster */
   hasCrossBonus: boolean;
   /** Rank flat bonus damage applied per hit (0 if cannotBreakDef) */
   appliedBonusDmg: number;
-  /** Rank physical damage reduction applied per monster hit (0 vs magic) */
+  /** Total physical damage reduction applied per monster hit (rank + class extraPhysReduce; 0 vs magic) */
   appliedPhysReduce: number;
-  /** Post-victory HP recovery from Hero Rank (0 if !canWin) */
+  /** Hero damage dealt on Round 1 (equals ceil(playerDmgPerHit * firstHitMult) when firstHitMult > 1; 0 if cannotBreakDef) */
+  firstHitDamage: number;
+  /** True when Round 1 deals boosted damage (> playerDmgPerHit) */
+  hasFirstHitBurst: boolean;
+  /** Magic damage mitigated per monster hit via class magicDefRatio (0 if non-magic or ratio === 0) */
+  magicMitigated: number;
+  /** HP leeched on victory from monster max HP via class killLeechRate (0 if !canWin) */
+  killLeechHeal: number;
+  /** Total post-victory HP recovery = round(rankDef.postKillHeal * postKillHealMult) + killLeechHeal (0 if !canWin) */
   postKillHeal: number;
   /** Net HP change cost (damage - postKillHeal; may be negative if postKillHeal > damage; Infinity if cannotBreakDef) */
   netDamage: number;
+}
+
+export type BossBattleStepKind = 'vampire_drain' | 'hero_strike' | 'boss_strike';
+
+export interface BossBattleStep {
+  /** 1-based step index across the entire transcript */
+  index: number;
+  /** Combat round number (0 for pre-combat vampire_drain, 1..rounds for exchange steps) */
+  round: number;
+  /** Actor performing this step */
+  actor: 'hero' | 'boss';
+  /** Action kind for animation & floating label selection */
+  kind: BossBattleStepKind;
+  /** Exact HP damage dealt in this step */
+  damage: number;
+  /** Hero HP immediately after this step resolves */
+  heroHpAfter: number;
+  /** Boss HP immediately after this step resolves (clamped >= 0) */
+  bossHpAfter: number;
+  /** True when Berserker's Round 1 first-hit burst triggers on this hero strike */
+  isFirstHitBurst?: boolean;
+  /** True when Silver Cross 2x applies on this hero strike */
+  isCrossBonus?: boolean;
+  /** True when Boss strikes before Hero in this round (first_strike trait) */
+  isFirstStrike?: boolean;
+  /** True when Boss lands a 2x double_hit counter */
+  isDoubleHit?: boolean;
+  /** Number of sub-strikes bundled in this step (2 for double_hit boss strike, 1 otherwise) */
+  hitCount?: number;
+  /** True when Boss attack is magic */
+  isMagic?: boolean;
+  /** Magic damage mitigated per sub-hit by Hero Class */
+  magicMitigated?: number;
+  /** True on the killing blow that brings Boss HP to 0 */
+  isFinisher?: boolean;
+}
+
+export interface BossBattleTranscript {
+  monsterId: MonsterId;
+  monsterName: string;
+  heroClass: HeroClassId;
+  heroRank: HeroRank;
+  canWin: boolean;
+  initialHeroHp: number;
+  initialBossHp: number;
+  vampireDrain: number;
+  rounds: number;
+  totalDamage: number;
+  finalHeroHpBeforeHeal: number;
+  rankHeal: number;
+  killLeechHeal: number;
+  postKillHeal: number;
+  finalHeroHp: number;
+  hasCrossBonus: boolean;
+  hasFirstHitBurst: boolean;
+  magicMitigated: number;
+  steps: BossBattleStep[];
 }
 
 export interface FloorMonsterEntry {
@@ -482,6 +714,18 @@ export interface ShopOption {
   maxPurchases?: number;
   requiredFlag?: string;
   setFlag?: string;
+}
+
+export interface EffectiveShopOption {
+  cost: number;
+  originalCost: number;
+  discounted: boolean;
+  hp: number;
+  atk: number;
+  def: number;
+  originalDef: number;
+  defPenalized: boolean;
+  keys: Partial<KeyInventory>;
 }
 
 export interface ShopDefinition {
@@ -551,6 +795,7 @@ export interface EndingResult {
   remainingHp: number;
   secretsFound: number;
   totalSecrets: number;
+  heroClass?: HeroClassId;
 }
 
 export type SfxType =
@@ -575,6 +820,8 @@ export type SfxType =
   | 'undo'
   | 'dialogue'
   | 'boss_defeat'
+  | 'boss_intro'
+  | 'boss_finisher'
   | 'ending'
   | 'rank_up'
   | 'level_up'
@@ -610,10 +857,13 @@ export interface VisualFeedback {
   hitFlash?: GridPos;
   screenShake?: { intensity: number; durationMs: number };
   /** Combat & ascension VFX metadata for CanvasRenderer */
+  heroClass?: HeroClassId;
   heroRank?: HeroRank;
   hasCrossBonus?: boolean;
+  hasFirstHitBurst?: boolean;
   isBoss?: boolean;
   postKillHeal?: number;
+  killLeechHeal?: number;
   damageDealt?: number;
   specialFx?: SpecialVisualFx;
 }
@@ -630,9 +880,12 @@ export type GameEvent =
       exp: number;
       rounds: number;
       isBoss: boolean;
+      heroClass?: HeroClassId;
       heroRank?: HeroRank;
       hasCrossBonus?: boolean;
+      hasFirstHitBurst?: boolean;
       postKillHeal?: number;
+      killLeechHeal?: number;
     }
   | {
       type: 'combat_blocked';
@@ -699,6 +952,7 @@ export interface SaveSlotMeta {
   def: number;
   gold: number;
   steps: number;
+  heroClass?: HeroClassId;
 }
 
 export interface SaveData {

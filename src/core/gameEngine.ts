@@ -5,6 +5,7 @@
  */
 
 import {
+  buildBossBattleTranscript,
   calculateCombatPreview,
   calculateHolyWaterHeal,
   getCombatBlockedReason,
@@ -19,18 +20,23 @@ import {
   serializeGameState,
 } from './saveManager';
 import {
+  DEFAULT_HERO_CLASS,
   GRID_SIZE,
   HERO_RANKS,
   computeHeroLevel,
   computeHeroRank,
+  getHeroClassDef,
   getHeroRankDef,
   getNextHeroRankProgress,
+  isValidHeroClass,
   type BaseTileType,
+  type BossBattleTranscript,
   type CellData,
   type ClearGrade,
   type CombatPreview,
   type DialogueNode,
   type Direction,
+  type EffectiveShopOption,
   type EndingId,
   type EndingResult,
   type FloorData,
@@ -40,6 +46,8 @@ import {
   type GameEvent,
   type GameState,
   type GridPos,
+  type HeroClassDef,
+  type HeroClassId,
   type HeroRank,
   type HeroRankDef,
   type HeroRankProgress,
@@ -55,6 +63,7 @@ import {
 } from './types';
 
 export const DEFAULT_INITIAL_PLAYER: PlayerStats = {
+  heroClass: DEFAULT_HERO_CLASS,
   hp: 1000,
   atk: 10,
   def: 10,
@@ -75,6 +84,8 @@ export interface GameEngineOptions {
   autoSaveOnFloorChange?: boolean;
   /** Maximum snapshots kept for Undo (default: 10; always >= 1) */
   maxUndoSteps?: number;
+  /** Starting Hero Class (default: 'paladin') */
+  heroClass?: HeroClassId;
 }
 
 const DIRECTION_DELTAS: Record<Direction, GridPos> = {
@@ -140,13 +151,62 @@ function cloneFloorsMap(floorList: FloorData[]): Record<number, FloorData> {
   return map;
 }
 
-function createInitialPlayer(overrides?: Partial<PlayerStats>): PlayerStats {
-  return {
+function isLegacyDefaultStats(overrides?: Partial<PlayerStats>): boolean {
+  if (!overrides) return false;
+  return (
+    overrides.heroClass === undefined &&
+    overrides.hp === DEFAULT_INITIAL_PLAYER.hp &&
+    overrides.atk === DEFAULT_INITIAL_PLAYER.atk &&
+    overrides.def === DEFAULT_INITIAL_PLAYER.def &&
+    overrides.keys?.yellow === DEFAULT_INITIAL_PLAYER.keys.yellow &&
+    overrides.keys?.blue === DEFAULT_INITIAL_PLAYER.keys.blue &&
+    overrides.keys?.red === DEFAULT_INITIAL_PLAYER.keys.red
+  );
+}
+
+function createInitialPlayer(
+  heroClass: HeroClassId,
+  overrides?: Partial<PlayerStats>,
+  preferClassStartingStats: boolean = false,
+): PlayerStats {
+  const cls = getHeroClassDef(heroClass);
+  const classBase: PlayerStats = {
     ...DEFAULT_INITIAL_PLAYER,
+    heroClass: cls.id,
+    hp: cls.startingStats.hp,
+    atk: cls.startingStats.atk,
+    def: cls.startingStats.def,
+    keys: { ...cls.startingStats.keys },
+  };
+
+  if (!overrides) {
+    return classBase;
+  }
+
+  if (preferClassStartingStats || isLegacyDefaultStats(overrides)) {
+    const {
+      hp: _hp,
+      atk: _atk,
+      def: _def,
+      keys: _keys,
+      heroClass: _heroClass,
+      ...nonStatOverrides
+    } = overrides;
+    return {
+      ...classBase,
+      ...nonStatOverrides,
+      heroClass: cls.id,
+      keys: { ...classBase.keys },
+    };
+  }
+
+  return {
+    ...classBase,
     ...overrides,
+    heroClass: cls.id,
     keys: {
-      ...DEFAULT_INITIAL_PLAYER.keys,
-      ...(overrides?.keys ?? {}),
+      ...classBase.keys,
+      ...(overrides.keys ?? {}),
     },
   };
 }
@@ -156,6 +216,7 @@ export class GameEngine {
   private readonly saveManager: SaveManager;
   private readonly autoSaveOnFloorChange: boolean;
   private readonly maxUndoSteps: number;
+  private defaultHeroClass: HeroClassId;
 
   private state: GameState;
   private undoStack: GameState[] = [];
@@ -166,10 +227,18 @@ export class GameEngine {
     this.saveManager = options.saveManager ?? defaultSaveManager;
     this.autoSaveOnFloorChange = options.autoSaveOnFloorChange ?? true;
     this.maxUndoSteps = Math.max(1, options.maxUndoSteps ?? 10);
-    this.state = this.buildInitialState();
+    this.defaultHeroClass = isValidHeroClass(options.heroClass)
+      ? options.heroClass
+      : isValidHeroClass(content.initialPlayer?.heroClass)
+        ? content.initialPlayer.heroClass
+        : DEFAULT_HERO_CLASS;
+    this.state = this.buildInitialState(undefined, false);
   }
 
-  private buildInitialState(): GameState {
+  private buildInitialState(
+    explicitClass?: HeroClassId,
+    pureClassRun: boolean = false,
+  ): GameState {
     const floors = cloneFloorsMap(this.content.floors);
     const startFloor = this.content.startFloor ?? 1;
     const startFloorData = floors[startFloor] ?? Object.values(floors)[0];
@@ -177,7 +246,16 @@ export class GameEngine {
     const startPos = startFloorData
       ? { ...startFloorData.downSpawn }
       : { x: 5, y: 9 };
-    const initialPlayer = createInitialPlayer(this.content.initialPlayer);
+    const resolvedClass: HeroClassId = isValidHeroClass(explicitClass)
+      ? explicitClass
+      : this.defaultHeroClass;
+    const initialPlayer = pureClassRun
+      ? createInitialPlayer(resolvedClass)
+      : createInitialPlayer(
+          resolvedClass,
+          this.content.initialPlayer,
+          explicitClass !== undefined,
+        );
 
     return {
       floor: floorNum,
@@ -263,6 +341,16 @@ export class GameEngine {
     return this.content.shops[shopId] ?? null;
   }
 
+  getHeroClass(): HeroClassId {
+    return isValidHeroClass(this.state.player.heroClass)
+      ? this.state.player.heroClass
+      : DEFAULT_HERO_CLASS;
+  }
+
+  getHeroClassDef(): HeroClassDef {
+    return getHeroClassDef(this.getHeroClass());
+  }
+
   getHeroRank(): HeroRank {
     return computeHeroRank(this.state.player);
   }
@@ -285,6 +373,14 @@ export class GameEngine {
       throw new Error(`Unknown monsterId: ${monsterId}`);
     }
     return calculateCombatPreview(this.state.player, monster);
+  }
+
+  getBossBattleTranscript(monsterId: MonsterId): BossBattleTranscript {
+    const monster = this.content.monsters[monsterId];
+    if (!monster) {
+      throw new Error(`Unknown monsterId: ${monsterId}`);
+    }
+    return buildBossBattleTranscript(this.state.player, monster);
   }
 
   /**
@@ -384,12 +480,18 @@ export class GameEngine {
 
     if (rankedUp) {
       const rankDef = HERO_RANKS[newRank];
+      const cls = this.getHeroClassDef();
       this.state.highestRankReached = newRank;
 
+      const effectivePostKillHeal = Math.round(
+        rankDef.postKillHeal * cls.postKillHealMult,
+      );
       const perks: string[] = [];
       if (rankDef.flatBonusDmg > 0) perks.push(`锋芒+${rankDef.flatBonusDmg}`);
       if (rankDef.physDmgReduce > 0) perks.push(`坚壁-${rankDef.physDmgReduce}`);
-      if (rankDef.postKillHeal > 0) perks.push(`战后回血+${rankDef.postKillHeal}`);
+      if (effectivePostKillHeal > 0) {
+        perks.push(`战后回血+${effectivePostKillHeal}`);
+      }
       const perkStr = perks.length > 0 ? `（${perks.join(' / ')}）` : '';
       const rankMsg = `✦ 境界突破！晋升【${rankDef.title}】${perkStr} · 新剑技：${rankDef.slashName}`;
       this.state.lastMessage = rankMsg;
@@ -401,6 +503,7 @@ export class GameEngine {
           type: 'visual_fx',
           fx: {
             sfx: 'rank_up',
+            heroClass: cls.id,
             heroRank: newRank,
             specialFx: {
               type: 'rank_ascension',
@@ -648,11 +751,17 @@ export class GameEngine {
 
     // Winnable deterministic combat (survival guaranteed before postKillHeal)
     this.pushUndoSnapshot(preSnapshot);
+    const cls = this.getHeroClassDef();
     const hpBefore = this.state.player.hp;
+    const gainedGold =
+      monster.gold > 0 ? Math.ceil(monster.gold * cls.goldMult) : 0;
+    const gainedExp =
+      monster.exp > 0 ? Math.ceil(monster.exp * cls.expMult) : 0;
+
     this.state.player.hp =
       this.state.player.hp - preview.damage + preview.postKillHeal;
-    this.state.player.gold += monster.gold;
-    this.state.player.exp += monster.exp;
+    this.state.player.gold += gainedGold;
+    this.state.player.exp += gainedExp;
     targetCell.monsterId = undefined;
     this.state.steps += 1;
 
@@ -665,11 +774,17 @@ export class GameEngine {
     }
 
     const healSuffix =
-      preview.postKillHeal > 0 ? `，战后回血 +${preview.postKillHeal}` : '';
+      preview.killLeechHeal > 0 && preview.postKillHeal > preview.killLeechHeal
+        ? `，战后回血 +${preview.postKillHeal}（含吸血 +${preview.killLeechHeal}）`
+        : preview.killLeechHeal > 0
+          ? `，斩杀吸血 +${preview.killLeechHeal}`
+          : preview.postKillHeal > 0
+            ? `，战后回血 +${preview.postKillHeal}`
+            : '';
     const msg =
       preview.damage === 0
-        ? `无伤击败【${monster.name}】！${healSuffix ? `${healSuffix.slice(1)}，` : ''}+${monster.gold} 金币，+${monster.exp} 经验`
-        : `击败【${monster.name}】！损血 ${preview.damage}${healSuffix}，+${monster.gold} 金币，+${monster.exp} 经验`;
+        ? `无伤击败【${monster.name}】！${healSuffix ? `${healSuffix.slice(1)}，` : ''}+${gainedGold} 金币，+${gainedExp} 经验`
+        : `击败【${monster.name}】！损血 ${preview.damage}${healSuffix}，+${gainedGold} 金币，+${gainedExp} 经验`;
     this.state.lastMessage = msg;
 
     const heavyHit =
@@ -680,13 +795,16 @@ export class GameEngine {
         pos: targetPos,
         monsterId,
         damage: preview.damage,
-        gold: monster.gold,
-        exp: monster.exp,
+        gold: gainedGold,
+        exp: gainedExp,
         rounds: preview.rounds,
         isBoss,
+        heroClass: preview.heroClass,
         heroRank: preview.heroRank,
         hasCrossBonus: preview.hasCrossBonus,
+        hasFirstHitBurst: preview.hasFirstHitBurst,
         postKillHeal: preview.postKillHeal,
+        killLeechHeal: preview.killLeechHeal,
       },
       {
         type: 'visual_fx',
@@ -709,10 +827,13 @@ export class GameEngine {
                 durationMs: isBoss ? 280 : preview.heroRank >= 5 ? 190 : 140,
               }
             : undefined,
+          heroClass: preview.heroClass,
           heroRank: preview.heroRank,
           hasCrossBonus: preview.hasCrossBonus,
+          hasFirstHitBurst: preview.hasFirstHitBurst,
           isBoss,
           postKillHeal: preview.postKillHeal,
+          killLeechHeal: preview.killLeechHeal,
           damageDealt: monster.hp,
         },
       },
@@ -965,6 +1086,7 @@ export class GameEngine {
     deferProgressionCheck: boolean = false,
   ): void {
     const def = this.content.items[itemId];
+    const cls = this.getHeroClassDef();
     const name = def?.name ?? itemId;
     let message = `获得【${name}】`;
     let floatText = `+${name}`;
@@ -998,7 +1120,8 @@ export class GameEngine {
         color === 'yellow' ? '#fbbf24' : color === 'blue' ? '#60a5fa' : '#f87171';
       sfx = 'pickup_key';
     } else if (def?.category === 'potion') {
-      const heal = def.hp ?? 0;
+      const baseHeal = def.hp ?? 0;
+      const heal = Math.round(baseHeal * cls.potionMult);
       this.state.player.hp += heal;
       message = `饮用【${name}】，生命 +${heal}`;
       floatText = `+${heal} HP`;
@@ -1007,16 +1130,18 @@ export class GameEngine {
     } else if (def?.category === 'gem') {
       const parts: string[] = [];
       if (def.atk) {
-        this.state.player.atk += def.atk;
-        parts.push(`攻击 +${def.atk}`);
-        floatText = `+${def.atk} ATK`;
+        const atkGain = def.atk + (itemId === 'gem_red' ? cls.redGemBonus : 0);
+        this.state.player.atk += atkGain;
+        parts.push(`攻击 +${atkGain}`);
+        floatText = `+${atkGain} ATK`;
         floatColor = '#f87171';
         mutatedStatsOrGear = true;
       }
       if (def.def) {
-        this.state.player.def += def.def;
-        parts.push(`防御 +${def.def}`);
-        floatText = `+${def.def} DEF`;
+        const defGain = def.def + (itemId === 'gem_blue' ? cls.blueGemBonus : 0);
+        this.state.player.def += defGain;
+        parts.push(`防御 +${defGain}`);
+        floatText = `+${defGain} DEF`;
         floatColor = '#60a5fa';
         mutatedStatsOrGear = true;
       }
@@ -1432,19 +1557,49 @@ export class GameEngine {
     );
   }
 
-  getShopOptionCost(shopId: string, optionId: string): number {
+  getEffectiveShopOption(
+    shopId: string,
+    optionId: string,
+  ): EffectiveShopOption | null {
     const shop = this.content.shops[shopId];
-    if (!shop) return Infinity;
+    if (!shop) return null;
     const option = shop.options.find((o) => o.id === optionId);
-    if (!option) return Infinity;
+    if (!option) return null;
 
-    if (shop.pricing === 'shared_linear') {
-      const count = this.state.shopCounts[shopId] ?? 0;
-      const baseCost = shop.baseCost ?? 20;
-      const costStep = shop.costStep ?? 20;
-      return baseCost + costStep * count;
-    }
-    return option.cost ?? 0;
+    const originalCost =
+      shop.pricing === 'shared_linear'
+        ? (shop.baseCost ?? 20) +
+          (shop.costStep ?? 20) * (this.state.shopCounts[shopId] ?? 0)
+        : (option.cost ?? 0);
+
+    const cls = this.getHeroClassDef();
+    const cost =
+      shop.currency === 'gold' && cls.goldShopDiscount < 1 && originalCost > 0
+        ? Math.max(1, Math.round(originalCost * cls.goldShopDiscount))
+        : originalCost;
+
+    const originalDef = option.def ?? 0;
+    const def =
+      originalDef > 0 && cls.shopDefPenalty > 0
+        ? Math.max(1, originalDef - cls.shopDefPenalty)
+        : originalDef;
+
+    return {
+      cost,
+      originalCost,
+      discounted: cost < originalCost,
+      hp: option.hp ?? 0,
+      atk: option.atk ?? 0,
+      def,
+      originalDef,
+      defPenalized: def < originalDef,
+      keys: option.keys ? { ...option.keys } : {},
+    };
+  }
+
+  getShopOptionCost(shopId: string, optionId: string): number {
+    const effective = this.getEffectiveShopOption(shopId, optionId);
+    return effective ? effective.cost : Infinity;
   }
 
   canBuyShopOption(
@@ -1504,13 +1659,14 @@ export class GameEngine {
     }
 
     const option = shop.options.find((o) => o.id === optionId)!;
+    const effective = this.getEffectiveShopOption(shopId, optionId)!;
     const preSnapshot = cloneGameState(this.state);
     this.pushUndoSnapshot(preSnapshot);
 
     if (shop.currency === 'gold') {
-      this.state.player.gold -= check.cost;
+      this.state.player.gold -= effective.cost;
     } else {
-      this.state.player.exp -= check.cost;
+      this.state.player.exp -= effective.cost;
     }
 
     this.state.shopCounts[shopId] = (this.state.shopCounts[shopId] ?? 0) + 1;
@@ -1518,14 +1674,18 @@ export class GameEngine {
     this.state.shopOptionCounts[optKey] =
       (this.state.shopOptionCounts[optKey] ?? 0) + 1;
 
-    if (option.hp) this.state.player.hp += option.hp;
-    if (option.atk) this.state.player.atk += option.atk;
-    if (option.def) this.state.player.def += option.def;
+    if (effective.hp) this.state.player.hp += effective.hp;
+    if (effective.atk) this.state.player.atk += effective.atk;
+    if (effective.def) this.state.player.def += effective.def;
 
-    if (option.keys) {
-      if (option.keys.yellow) this.state.player.keys.yellow += option.keys.yellow;
-      if (option.keys.blue) this.state.player.keys.blue += option.keys.blue;
-      if (option.keys.red) this.state.player.keys.red += option.keys.red;
+    if (effective.keys.yellow) {
+      this.state.player.keys.yellow += effective.keys.yellow;
+    }
+    if (effective.keys.blue) {
+      this.state.player.keys.blue += effective.keys.blue;
+    }
+    if (effective.keys.red) {
+      this.state.player.keys.red += effective.keys.red;
     }
 
     if (option.itemId) {
@@ -1539,7 +1699,8 @@ export class GameEngine {
 
     this.state.steps += 1;
     const currencyLabel = shop.currency === 'gold' ? '金币' : '经验';
-    const msg = `消耗 ${check.cost} ${currencyLabel}，兑换【${option.label}】`;
+    const defNote = effective.defPenalized ? `（防御 +${effective.def}）` : '';
+    const msg = `消耗 ${effective.cost} ${currencyLabel}，兑换【${option.label}】${defNote}`;
     this.state.lastMessage = msg;
 
     events.push(
@@ -1547,14 +1708,14 @@ export class GameEngine {
         type: 'shop_buy',
         shopId,
         optionId,
-        cost: check.cost,
+        cost: effective.cost,
         currency: shop.currency,
       },
       { type: 'toast', message: msg, tone: 'success' },
       { type: 'visual_fx', fx: { sfx: 'shop_buy' } },
     );
 
-    if (option.atk || option.def || option.itemId) {
+    if (effective.atk || effective.def || option.itemId) {
       this.checkHeroProgression(events);
     }
 
@@ -1812,6 +1973,7 @@ export class GameEngine {
       remainingHp,
       secretsFound,
       totalSecrets,
+      heroClass: this.getHeroClass(),
     };
 
     this.state.ending = result;
@@ -1874,8 +2036,10 @@ export class GameEngine {
     }
 
     this.state = normalizeGameState(cloneGameState(loaded.state));
+    this.defaultHeroClass = this.getHeroClass();
     this.undoStack = [];
-    const msg = `已读取存档（${this.state.floor}F · ${loaded.meta.floorTitle}）`;
+    const cls = this.getHeroClassDef();
+    const msg = `已读取存档（${cls.name} · ${this.state.floor}F · ${loaded.meta.floorTitle}）`;
     this.state.lastMessage = msg;
 
     events.push(
@@ -1913,18 +2077,43 @@ export class GameEngine {
     }
 
     this.state = parsed;
+    this.defaultHeroClass = this.getHeroClass();
     this.undoStack = [];
     events.push({ type: 'save_loaded', slotId: 'auto_floor' });
     this.notify(events);
     return { ok: true, events, state: this.state };
   }
 
-  reset(): GameActionResult {
+  reset(heroClass?: HeroClassId): GameActionResult {
     const events: GameEvent[] = [];
-    this.state = this.buildInitialState();
+    const explicitClass = isValidHeroClass(heroClass) ? heroClass : undefined;
+    if (explicitClass) {
+      this.defaultHeroClass = explicitClass;
+    }
+    this.state = this.buildInitialState(explicitClass, false);
     this.undoStack = [];
-    events.push({ type: 'toast', message: '开启新的冒险！', tone: 'info' });
+    const cls = this.getHeroClassDef();
+    const msg = explicitClass
+      ? `以【${cls.name}】开启新的冒险！`
+      : '开启新的冒险！';
+    events.push({ type: 'toast', message: msg, tone: 'info' });
     this.notify(events);
-    return { ok: true, events, state: this.state, message: '开启新的冒险！' };
+    return { ok: true, events, state: this.state, message: msg };
+  }
+
+  startNewGame(heroClass: HeroClassId = DEFAULT_HERO_CLASS): GameActionResult {
+    const resolved: HeroClassId = isValidHeroClass(heroClass)
+      ? heroClass
+      : DEFAULT_HERO_CLASS;
+    this.defaultHeroClass = resolved;
+    const events: GameEvent[] = [];
+    this.state = this.buildInitialState(resolved, true);
+    this.undoStack = [];
+    const cls = this.getHeroClassDef();
+    const msg = `以【${cls.name}】开启新的冒险！`;
+    this.state.lastMessage = msg;
+    events.push({ type: 'toast', message: msg, tone: 'info' });
+    this.notify(events);
+    return { ok: true, events, state: this.state, message: msg };
   }
 }

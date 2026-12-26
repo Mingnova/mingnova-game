@@ -5,11 +5,15 @@
  */
 
 import {
+  DEFAULT_HERO_CLASS,
   SAVE_VERSION,
   computeHeroLevel,
   computeHeroRank,
+  isValidHeroClass,
   type GameState,
+  type HeroClassId,
   type HeroRank,
+  type PlayerStats,
   type SaveData,
   type SaveSlotId,
   type SaveSlotMeta,
@@ -75,8 +79,16 @@ export function cloneGameState(state: GameState): GameState {
 }
 
 export function normalizeGameState(state: GameState): GameState {
-  const currentRank = computeHeroRank(state.player);
-  const currentLevel = computeHeroLevel(state.player);
+  const heroClass: HeroClassId = isValidHeroClass(state.player.heroClass)
+    ? state.player.heroClass
+    : DEFAULT_HERO_CLASS;
+  const normalizedPlayer: PlayerStats = {
+    ...state.player,
+    heroClass,
+  };
+
+  const currentRank = computeHeroRank(normalizedPlayer);
+  const currentLevel = computeHeroLevel(normalizedPlayer);
 
   const highestRankReached: HeroRank =
     typeof state.highestRankReached === 'number' &&
@@ -91,8 +103,19 @@ export function normalizeGameState(state: GameState): GameState {
       ? Math.max(state.highestLevelReached, currentLevel)
       : currentLevel;
 
+  const normalizedEnding = state.ending
+    ? {
+        ...state.ending,
+        heroClass: isValidHeroClass(state.ending.heroClass)
+          ? state.ending.heroClass
+          : heroClass,
+      }
+    : null;
+
   return {
     ...state,
+    player: normalizedPlayer,
+    ending: normalizedEnding,
     highestRankReached,
     highestLevelReached,
   };
@@ -151,23 +174,27 @@ export class SaveManager {
   }
 
   save(slotId: SaveSlotId, state: GameState): SaveSlotMeta {
-    const floorData = state.floors[state.floor];
+    const normalized = normalizeGameState(state);
+    const floorData = normalized.floors[normalized.floor];
+    const heroClass: HeroClassId =
+      normalized.player.heroClass ?? DEFAULT_HERO_CLASS;
     const meta: SaveSlotMeta = {
       slotId,
       savedAt: Date.now(),
-      floor: state.floor,
-      floorTitle: floorData?.title ?? `${state.floor}F`,
-      hp: state.player.hp,
-      atk: state.player.atk,
-      def: state.player.def,
-      gold: state.player.gold,
-      steps: state.steps,
+      floor: normalized.floor,
+      floorTitle: floorData?.title ?? `${normalized.floor}F`,
+      hp: normalized.player.hp,
+      atk: normalized.player.atk,
+      def: normalized.player.def,
+      gold: normalized.player.gold,
+      steps: normalized.steps,
+      heroClass,
     };
 
     const payload: SaveData = {
       version: SAVE_VERSION,
       meta,
-      state: cloneGameState(normalizeGameState(state)),
+      state: cloneGameState(normalized),
     };
 
     try {
@@ -192,10 +219,17 @@ export class SaveManager {
       ) {
         return null;
       }
+      const normalizedState = normalizeGameState(cloneGameState(parsed.state));
+      const metaHeroClass: HeroClassId = isValidHeroClass(parsed.meta.heroClass)
+        ? parsed.meta.heroClass
+        : (normalizedState.player.heroClass ?? DEFAULT_HERO_CLASS);
       return {
         version: parsed.version,
-        meta: parsed.meta,
-        state: normalizeGameState(cloneGameState(parsed.state)),
+        meta: {
+          ...parsed.meta,
+          heroClass: metaHeroClass,
+        },
+        state: normalizedState,
       };
     } catch {
       return null;

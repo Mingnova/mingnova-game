@@ -10,20 +10,23 @@
  * - Headless-safe (Node/Vitest environments can inspect sprite coverage without DOM).
  */
 
-import type {
-  ActTheme,
-  BaseTileType,
-  Direction,
-  HeroRank,
-  ItemId,
-  MonsterId,
-  NpcId,
+import {
+  DEFAULT_HERO_CLASS,
+  type ActTheme,
+  type BaseTileType,
+  type Direction,
+  type HeroClassId,
+  type HeroRank,
+  type ItemId,
+  type MonsterId,
+  type NpcId,
 } from '../core/types';
 
 export type {
   ActTheme,
   BaseTileType,
   Direction,
+  HeroClassId,
   HeroRank,
   ItemId,
   MonsterId,
@@ -4374,7 +4377,7 @@ export const HERO_GRIDS: Record<Direction, [PixelGrid, PixelGrid]> = {
   right: HERO_RANK_SPRITES[1].right.frames,
 };
 
-/** Backwards-compatible rank palette table (ranks 0..5). */
+/** Backwards-compatible rank palette table (ranks 0..5, Paladin default). */
 export const HERO_TIER_PALETTES: readonly Palette[] = [
   HERO_R0_PALETTE,
   HERO_R1_PALETTE,
@@ -4383,6 +4386,219 @@ export const HERO_TIER_PALETTES: readonly Palette[] = [
   HERO_R4_PALETTE,
   HERO_R5_PALETTE,
 ];
+
+// ============================================================================
+// 6B. CLASS-SPECIFIC 6-RANK HERO PALETTES (BERSERKER & ARCANIST)
+//     Paladin uses the classic royal-gold / steel / radiant-holy / solar-ember set above.
+// ============================================================================
+
+/** 猩红剑豪 (Berserker): obsidian-gunmetal plate, deep blood-crimson cloaks & plumes,
+ *  blazing scarlet-white blade edges, and molten blood-ruby wings at Ranks 4-5. */
+const BERSERKER_RANK_PALETTES: readonly Palette[] = [
+  // Rank 0: Obsidian wild hair, vivid blood headband, charcoal-crimson tunic, scarlet-white dirk
+  {
+    o: '#140b0e',
+    H: '#2a2229',
+    h: '#594854',
+    R: '#ff2b44',
+    P: '#f2ccb0',
+    E: '#ff3850',
+    T: '#3b242c',
+    t: '#24141a',
+    L: '#7a1926',
+    G: '#ff7043',
+    C: '#9e1b2d',
+    S: '#3d3038',
+    W: '#c43248',
+    B: '#ffcfd6',
+    D: '#1f161b',
+  },
+  // Rank 1: Obsidian-gunmetal sallet & plate, blazing crimson plume & cloak, blood-tempered longsword
+  {
+    o: '#12080b',
+    P: '#ff2a40',
+    C: '#8c1424',
+    A: '#3d3640',
+    H: '#786875',
+    W: '#fff0f2',
+    v: '#2e0810',
+    S: '#4a1d28',
+    G: '#e85d38',
+    B: '#ff7084',
+    D: '#221c24',
+  },
+  // Rank 2: Obsidian-gunmetal winged crest, billowing blood-crimson cloak, blazing scarlet blade
+  {
+    o: '#14080c',
+    W: '#ffe8ec',
+    H: '#7d6b75',
+    A: '#3a3038',
+    C: '#8f1224',
+    c: '#ff334b',
+    S: '#57111e',
+    G: '#ff8a42',
+    B: '#ff5268',
+    D: '#21171e',
+    E: '#ff4258',
+  },
+  // Rank 3: Grand crimson plume & blood-forged horns, obsidian-gunmetal heavy plate, scarlet greatsword
+  {
+    o: '#14070a',
+    P: '#ff2b44',
+    G: '#e04f38',
+    g: '#87221b',
+    a: '#57434d',
+    H: '#8c7882',
+    A: '#342930',
+    C: '#7d0f1e',
+    c: '#ff3b52',
+    S: '#4d0d18',
+    B: '#ff6678',
+    W: '#fff0f2',
+    E: '#ff5238',
+    D: '#1e1419',
+  },
+  // Rank 4: Molten blood-ruby wings (L) with obsidian rim (W), fiery orange-red halo (G), scarlet-white blade (C)
+  {
+    o: '#12070a',
+    W: '#594854',
+    L: '#ff2e4c',
+    C: '#ffe8ec',
+    c: '#ff3855',
+    G: '#ff5c38',
+    g: '#a3261d',
+    A: '#3d3038',
+    R: '#9e1128',
+    r: '#5e0917',
+    E: '#ff3b52',
+    D: '#261d24',
+  },
+  // Rank 5: Sovereign blood-ruby blazing wings (F/R), crimson-forged crown (G), obsidian plate (D), white-scarlet blade (W)
+  {
+    o: '#0e0407',
+    W: '#fff0f5',
+    F: '#ff244c',
+    R: '#990b24',
+    r: '#590514',
+    G: '#d93855',
+    g: '#781428',
+    D: '#241e26',
+    d: '#453847',
+    E: '#ff5277',
+  },
+];
+
+/** 秘法游侠 (Arcanist): midnight-sapphire & emerald-teal mystic capes/trims, silver-jade armor,
+ *  glowing astral-cyan/emerald runeblades, and luminous starry cyan-violet crystal wings at Ranks 4-5. */
+const ARCANIST_RANK_PALETTES: readonly Palette[] = [
+  // Rank 0: Midnight-sapphire hair, emerald-teal headband & cloak, silver-jade buckler, astral-cyan dirk
+  {
+    o: '#0c131d',
+    H: '#1e425e',
+    h: '#52a3cc',
+    R: '#2ee6c5',
+    P: '#f4d9c6',
+    E: '#38f2ff',
+    T: '#1d4d5c',
+    t: '#12313d',
+    L: '#275978',
+    G: '#7ce8ff',
+    C: '#176e68',
+    S: '#254a66',
+    W: '#7ee8da',
+    B: '#9efcff',
+    D: '#162838',
+  },
+  // Rank 1: Silver-jade plate, emerald-teal plume, midnight-sapphire cloak, cyan-emerald runeblade
+  {
+    o: '#0b121c',
+    P: '#2de6c5',
+    C: '#164d6b',
+    A: '#4e7585',
+    H: '#a8e6dc',
+    W: '#e8ffff',
+    v: '#0d2233',
+    S: '#1b5e66',
+    G: '#72d6ff',
+    B: '#47e0d3',
+    D: '#233b4d',
+  },
+  // Rank 2: Silver-jade enchanted plate, midnight-teal cloak, vivid emerald-cyan wings & runeblade
+  {
+    o: '#09141d',
+    W: '#e6fffb',
+    H: '#9debd9',
+    A: '#43737d',
+    C: '#134e5e',
+    c: '#2ee6a6',
+    S: '#183f6e',
+    G: '#7af0ff',
+    B: '#4af2d8',
+    D: '#182f42',
+    E: '#5cffe3',
+  },
+  // Rank 3: Luminous emerald-cyan plume, astral-sapphire horns & midnight mantle, silver-jade heavy plate
+  {
+    o: '#08111c',
+    P: '#3df5d4',
+    G: '#5cc8ff',
+    g: '#2a6f9c',
+    a: '#4b828a',
+    H: '#c4f5eb',
+    A: '#3f6e78',
+    C: '#15346e',
+    c: '#38f5c8',
+    S: '#114d5c',
+    B: '#7af0ff',
+    W: '#f0ffff',
+    E: '#73ffea',
+    D: '#162c42',
+  },
+  // Rank 4: Luminous starry cyan-violet crystal wings (W/L), emerald-cyan halo (G), midnight-sapphire cape (R), astral blade (C)
+  {
+    o: '#090e1c',
+    W: '#72b8b0',
+    L: '#a78bfa',
+    C: '#5cf7ff',
+    c: '#2ee6c5',
+    G: '#38e8d0',
+    g: '#1a8580',
+    A: '#3b5c78',
+    R: '#1a3875',
+    r: '#0f214a',
+    E: '#7df9ff',
+    D: '#1e324a',
+  },
+  // Rank 5: Cosmic violet & luminous cyan-emerald crystal wings (R/F/W), astral-sapphire crown (G), midnight-sapphire plate (D)
+  {
+    o: '#070c18',
+    W: '#ebffff',
+    F: '#4ef2e0',
+    R: '#7c4dff',
+    r: '#4524a8',
+    G: '#38bdf8',
+    g: '#1d6fa3',
+    D: '#1a334d',
+    d: '#356078',
+    E: '#80ffea',
+  },
+];
+
+/** All 3 Hero Classes x 6 Rank palettes (Ranks 0..5). */
+export const HERO_CLASS_RANK_PALETTES: Record<HeroClassId, readonly Palette[]> = {
+  paladin: HERO_TIER_PALETTES,
+  berserker: BERSERKER_RANK_PALETTES,
+  arcanist: ARCANIST_RANK_PALETTES,
+};
+
+export function getHeroRankPalette(
+  rank: HeroRank | number,
+  heroClass: HeroClassId = DEFAULT_HERO_CLASS
+): Palette {
+  const palettes = HERO_CLASS_RANK_PALETTES[heroClass] ?? HERO_TIER_PALETTES;
+  const clamped = Math.max(0, Math.min(palettes.length - 1, Math.floor(rank)));
+  return palettes[clamped] ?? HERO_R0_PALETTE;
+}
 
 export function getHeroGearTier(
   sword: ItemId | null | undefined,
@@ -4483,6 +4699,8 @@ export interface SpriteRenderOptions {
   frame?: 0 | 1;
   /** Hero Rank 0..5 (or legacy gear tier 0..5). */
   gearTier?: number;
+  /** Playable Hero Class ('paladin' | 'berserker' | 'arcanist', default 'paladin'). */
+  heroClass?: HeroClassId;
   /** Output image width & height in pixels (default 48). */
   size?: number;
 }
@@ -4496,11 +4714,12 @@ export class SpriteAtlas {
     key: string,
     theme: ActTheme = 'act1',
     frame: 0 | 1 = 0,
-    gearTier: number = 0
+    gearTier: number = 0,
+    heroClass: HeroClassId = DEFAULT_HERO_CLASS
   ): SpriteSpec | null {
     const act = ACT_PALETTES[theme] ?? ACT_PALETTES.act1;
 
-    // Hero directional sprites — 6 completely distinct 24x24 Hero Rank silhouettes
+    // Hero directional sprites — 3 classes x 6 completely distinct 24x24 Hero Rank silhouettes
     if (key.startsWith('hero_')) {
       const dir = key.slice(5) as Direction;
       const rank = Math.max(0, Math.min(HERO_RANK_SPRITES.length - 1, Math.floor(gearTier)));
@@ -4508,7 +4727,7 @@ export class SpriteAtlas {
       const def = rankSet[dir] ?? rankSet.down;
       return {
         grid: def.frames[frame],
-        palette: def.palette,
+        palette: getHeroRankPalette(rank, heroClass),
         size: def.size ?? HI_RES_SPRITE_SIZE,
       };
     }
@@ -4622,7 +4841,8 @@ export class SpriteAtlas {
     key: string,
     theme: ActTheme = 'act1',
     frame: 0 | 1 = 0,
-    gearTier: number = 0
+    gearTier: number = 0,
+    heroClass: HeroClassId = DEFAULT_HERO_CLASS
   ): HTMLCanvasElement | null {
     const isThemeDependent =
       key === 'floor' ||
@@ -4633,12 +4853,14 @@ export class SpriteAtlas {
       key === 'lava' ||
       key === 'void';
     const isHero = key.startsWith('hero_');
-    const cacheKey = `${key}|${isThemeDependent ? theme : '_'}|${frame}|${isHero ? gearTier : 0}`;
+    const resolvedClass: HeroClassId =
+      heroClass in HERO_CLASS_RANK_PALETTES ? heroClass : DEFAULT_HERO_CLASS;
+    const cacheKey = `${key}|${isThemeDependent ? theme : '_'}|${frame}|${isHero ? gearTier : 0}|${isHero ? resolvedClass : '_'}`;
 
     const cached = this.cache.get(cacheKey);
     if (cached) return cached;
 
-    const spec = this.resolveSpec(key, theme, frame, gearTier);
+    const spec = this.resolveSpec(key, theme, frame, gearTier, resolvedClass);
     if (!spec) return null;
 
     const dim = spec.size;
@@ -4673,13 +4895,15 @@ export class SpriteAtlas {
     const theme = options.theme ?? 'act1';
     const frame = options.frame ?? 0;
     const gearTier = options.gearTier ?? 0;
+    const heroClass = options.heroClass ?? DEFAULT_HERO_CLASS;
     const size = options.size ?? 48;
+    const isHero = key.startsWith('hero_');
 
-    const cacheKey = `${key}|${theme}|${frame}|${gearTier}|${size}`;
+    const cacheKey = `${key}|${theme}|${frame}|${gearTier}|${isHero ? heroClass : '_'}|${size}`;
     const existing = this.dataUrlCache.get(cacheKey);
     if (existing) return existing;
 
-    const src = this.getCanvas(key, theme, frame, gearTier);
+    const src = this.getCanvas(key, theme, frame, gearTier, heroClass);
     if (!src) return '';
 
     const out = createCanvas(size, size);

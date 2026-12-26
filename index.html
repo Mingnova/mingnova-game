@@ -47,8 +47,17 @@
               显伤
             </button>
             <button
+              id="btn-mobile-bgm"
+              class="icon-mini-btn active"
+              type="button"
+              title="切换背景音乐 (B)"
+              aria-label="切换背景音乐"
+            >
+              🎵
+            </button>
+            <button
               id="btn-mobile-sound"
-              class="icon-mini-btn"
+              class="icon-mini-btn active"
               type="button"
               title="切换音效"
               aria-label="切换音效"
@@ -60,6 +69,7 @@
         <div class="mobile-rank-strip" id="mobile-rank-strip" aria-label="移动端勇者境界">
           <div class="mobile-rank-left">
             <span id="mobile-hero-level" class="hero-level-pill tabular">Lv.1</span>
+            <span id="mobile-hero-class-badge" class="hero-class-pill" data-class="paladin">圣殿骑士</span>
             <span id="mobile-hero-rank-title" class="mobile-rank-title">流浪见习剑士</span>
           </div>
           <span id="mobile-rank-perks" class="mobile-rank-perks tabular">攻防 20/48</span>
@@ -127,6 +137,7 @@
               <div class="hero-rank-meta">
                 <div class="hero-rank-topline">
                   <span id="hud-hero-level" class="hero-level-pill tabular">Lv.1</span>
+                  <span id="hud-hero-class-badge" class="hero-class-pill" data-class="paladin">圣殿骑士</span>
                   <span id="hud-rank-tier" class="hero-tier-badge">初阶</span>
                 </div>
                 <div id="hud-hero-rank-title" class="hero-rank-title">流浪见习剑士</div>
@@ -261,19 +272,22 @@
 
           <!-- System Utilities -->
           <footer class="utility-row" aria-label="系统控制">
-            <button id="btn-undo" class="util-btn" type="button" title="撤回上一步 (Z / Backspace)">
+            <button id="btn-undo" class="util-btn util-wide" type="button" title="撤回上一步 (Z / Backspace)">
               <span>撤回</span>
               <kbd class="keycap">Z</kbd>
             </button>
-            <button id="btn-save" class="util-btn" type="button" title="存档与读档 (L / Ctrl+S)">
+            <button id="btn-save" class="util-btn util-wide" type="button" title="存档与读档 (L / Ctrl+S)">
               <span>存档</span>
               <kbd class="keycap">L</kbd>
             </button>
-            <button id="btn-dmg-toggle" class="util-btn active" type="button" title="切换地图显伤 (V)">
+            <button id="btn-dmg-toggle" class="util-btn util-third active" type="button" title="切换地图显伤 (V)">
               <span>显伤</span>
             </button>
-            <button id="btn-sound" class="util-btn" type="button" title="开关 8-bit 音效">
-              <span id="hud-sound-label">音效</span>
+            <button id="btn-sound" class="util-btn util-third active" type="button" title="开关 8-bit 音效">
+              <span id="hud-sound-label">🔊 音效</span>
+            </button>
+            <button id="btn-bgm" class="util-btn util-third active" type="button" title="开关复古背景音乐 (B)">
+              <span id="hud-bgm-label">🎵 音乐</span>
             </button>
           </footer>
         </aside>
@@ -288,8 +302,8 @@
 
             <canvas
               id="game-canvas"
-              width="528"
-              height="528"
+              width="1056"
+              height="1056"
               aria-label="微光魔塔 11×11 地牢地图"
             ></canvas>
 
@@ -305,6 +319,67 @@
               <div id="ascension-title" class="ascension-title">晋升【铁壁守卫】</div>
               <div id="ascension-detail" class="ascension-detail"></div>
               <div id="ascension-perks" class="ascension-perks"></div>
+            </div>
+
+            <!-- Dramatic Boss Entrance & Turn-by-Turn Clash Cinema -->
+            <div
+              id="boss-cinema"
+              class="boss-cinema hidden"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Boss 决战演出"
+            >
+              <header class="bc-header">
+                <div class="bc-title-wrap">
+                  <span id="boss-cinema-kicker" class="bc-kicker">BOSS 决战</span>
+                  <span id="boss-cinema-round" class="bc-round tabular">登场中…</span>
+                </div>
+                <button
+                  id="btn-skip-boss-cinema"
+                  class="bc-skip-btn"
+                  type="button"
+                  title="跳过 Boss 战演出 (Space / Enter)"
+                >
+                  跳过 <kbd class="keycap">Space</kbd>
+                </button>
+              </header>
+
+              <div class="bc-bars">
+                <div class="bc-fighter bc-fighter-hero">
+                  <div class="bc-fighter-top">
+                    <span id="boss-cinema-hero-name" class="bc-fighter-name">勇者</span>
+                    <span id="boss-cinema-hero-hp-text" class="bc-hp-text tabular">1000 / 1000</span>
+                  </div>
+                  <div class="bc-hp-track">
+                    <div id="boss-cinema-hero-hp-fill" class="bc-hp-fill bc-hp-hero" style="width: 100%"></div>
+                  </div>
+                </div>
+                <div class="bc-vs-emblem" aria-hidden="true">VS</div>
+                <div class="bc-fighter bc-fighter-boss">
+                  <div class="bc-fighter-top">
+                    <span id="boss-cinema-boss-name" class="bc-fighter-name">首领</span>
+                    <span id="boss-cinema-boss-hp-text" class="bc-hp-text tabular">720 / 720</span>
+                  </div>
+                  <div class="bc-hp-track">
+                    <div id="boss-cinema-boss-hp-fill" class="bc-hp-fill bc-hp-boss" style="width: 100%"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bc-stage-wrap">
+                <canvas
+                  id="boss-cinema-canvas"
+                  class="bc-canvas"
+                  width="640"
+                  height="420"
+                  aria-label="Boss 战动画舞台"
+                ></canvas>
+              </div>
+
+              <footer class="bc-footer">
+                <p id="boss-cinema-cry" class="bc-cry"></p>
+                <div id="boss-cinema-meta" class="bc-meta"></div>
+              </footer>
             </div>
 
             <!-- Quick Monster/Cell Inspect Toast (tap distant monster) -->
@@ -390,13 +465,124 @@
           <p class="title-kicker">TOWER OF EMBER · 21F CLASSIC MAGIC TOWER</p>
           <h2 id="title-heading" class="title-main">微光魔塔</h2>
           <p class="title-subtitle">
-            二十一层封印地牢，五维确定性策略解谜。<br />
-            步步筹谋攻防临界，揭开千年圣殿背后的真相。
+            二十一层封印地牢，三大流派职业，100% 确定性数值策略解谜。
           </p>
+
+          <!-- 3-Class Selection Deck -->
+          <div class="class-deck-heading">
+            <span>选择开局职业流派</span>
+            <small>不同职业拥有专属属性、战斗特技、经济节奏与 6 阶 24×24 外观</small>
+          </div>
+          <div id="class-selector-deck" class="class-selector-deck" role="radiogroup" aria-label="选择开局职业">
+            <button
+              id="btn-class-paladin"
+              class="class-card selected"
+              type="button"
+              role="radio"
+              aria-checked="true"
+              data-select-class="paladin"
+            >
+              <div class="class-card-top">
+                <div class="class-sprite-frame">
+                  <div class="class-sprite-aura" aria-hidden="true"></div>
+                  <img id="title-class-sprite-paladin" class="pixel-icon class-card-sprite" alt="圣殿骑士" />
+                </div>
+                <div class="class-card-identity">
+                  <div class="class-card-title-row">
+                    <span class="class-card-name">圣殿骑士</span>
+                    <span class="class-selected-tag">已选</span>
+                  </div>
+                  <div class="class-card-en">TEMPLE PALADIN</div>
+                  <div class="class-card-tagline">铁壁减伤 · 圣盾续航</div>
+                </div>
+              </div>
+              <div class="class-card-stats tabular">
+                <span>血 <b>1000</b></span>
+                <span>攻 <b>10</b></span>
+                <span>防 <b>10</b></span>
+                <span class="class-keys">黄1</span>
+              </div>
+              <ul class="class-card-perks">
+                <li>常驻物理减伤额外 -2</li>
+                <li>蓝宝石 +4 防 · 血瓶 +20% · 境界回血 +25%</li>
+              </ul>
+              <div class="class-card-tradeoff">短板：前期攻低，抗魔攻依赖血池</div>
+            </button>
+
+            <button
+              id="btn-class-berserker"
+              class="class-card"
+              type="button"
+              role="radio"
+              aria-checked="false"
+              data-select-class="berserker"
+            >
+              <div class="class-card-top">
+                <div class="class-sprite-frame">
+                  <div class="class-sprite-aura" aria-hidden="true"></div>
+                  <img id="title-class-sprite-berserker" class="pixel-icon class-card-sprite" alt="猩红剑豪" />
+                </div>
+                <div class="class-card-identity">
+                  <div class="class-card-title-row">
+                    <span class="class-card-name">猩红剑豪</span>
+                    <span class="class-selected-tag">已选</span>
+                  </div>
+                  <div class="class-card-en">CRIMSON BLADE</div>
+                  <div class="class-card-tagline">居合首击 · 斩杀吸血</div>
+                </div>
+              </div>
+              <div class="class-card-stats tabular">
+                <span>血 <b>880</b></span>
+                <span>攻 <b>14</b></span>
+                <span>防 <b>6</b></span>
+                <span class="class-keys">黄1</span>
+              </div>
+              <ul class="class-card-perks">
+                <li>每战第 1 击 1.6× 爆发（向上取整）</li>
+                <li>红宝石 +4 攻 · 击杀吸取怪 8% 生命</li>
+              </ul>
+              <div class="class-card-tradeoff">短板：初防偏低，祭坛/长老加防 -1</div>
+            </button>
+
+            <button
+              id="btn-class-arcanist"
+              class="class-card"
+              type="button"
+              role="radio"
+              aria-checked="false"
+              data-select-class="arcanist"
+            >
+              <div class="class-card-top">
+                <div class="class-sprite-frame">
+                  <div class="class-sprite-aura" aria-hidden="true"></div>
+                  <img id="title-class-sprite-arcanist" class="pixel-icon class-card-sprite" alt="秘法游侠" />
+                </div>
+                <div class="class-card-identity">
+                  <div class="class-card-title-row">
+                    <span class="class-card-name">秘法游侠</span>
+                    <span class="class-selected-tag">已选</span>
+                  </div>
+                  <div class="class-card-en">ARCANE RANGER</div>
+                  <div class="class-card-tagline">防抗魔攻 · 滚雪球经济</div>
+                </div>
+              </div>
+              <div class="class-card-stats tabular">
+                <span>血 <b>920</b></span>
+                <span>攻 <b>11</b></span>
+                <span>防 <b>9</b></span>
+                <span class="class-keys">黄2 蓝1</span>
+              </div>
+              <ul class="class-card-perks">
+                <li>50% 防御可抵消【魔攻】伤害</li>
+                <li>金币 +25% · 经验 +20% · 金币商店 85 折</li>
+              </ul>
+              <div class="class-card-tradeoff">短板：无物理减伤与吸血，考验运营</div>
+            </button>
+          </div>
 
           <div class="title-actions">
             <button id="btn-start-new" class="primary-brass-btn" type="button">
-              开始闯塔
+              <span id="title-start-label">以【圣殿骑士】开始闯塔</span>
             </button>
             <button id="btn-start-continue" class="secondary-stone-btn hidden" type="button">
               <span class="continue-label">继续征程</span>
@@ -408,7 +594,7 @@
             <div class="legend-item"><kbd>↑↓←→</kbd> / <kbd>WASD</kbd> 移动战斗</div>
             <div class="legend-item"><kbd>M</kbd> 怪物手册 · <kbd>F</kbd> 楼层传送</div>
             <div class="legend-item"><kbd>Z</kbd> 撤回 · <kbd>L</kbd>/<kbd>Ctrl+S</kbd> 存档</div>
-            <div class="legend-item"><kbd>P</kbd> 破墙 · <kbd>H</kbd> 圣水 · 点邻格移动</div>
+            <div class="legend-item"><kbd>P</kbd> 破墙 · <kbd>H</kbd> 圣水 · <kbd>B</kbd> 音乐</div>
           </div>
         </div>
       </div>

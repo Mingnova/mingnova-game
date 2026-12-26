@@ -12,6 +12,7 @@ import {
   type EndingId,
   type FloorData,
   type GridPos,
+  type HeroClassId,
   type HeroRank,
   type ItemId,
   type MonsterId,
@@ -30,6 +31,7 @@ import {
 } from '../src/data/floors';
 import {
   ALL_SPRITE_KEYS,
+  HERO_CLASS_RANK_PALETTES,
   HERO_RANK_SPRITES,
   HERO_SPRITE_IDS,
   HI_RES_SPRITE_SIZE,
@@ -38,8 +40,10 @@ import {
   NPC_SPRITE_IDS,
   TILE_SPRITE_IDS,
   defaultSpriteAtlas,
+  getHeroRankPalette,
   hasSprite,
 } from '../src/render/pixelSprites';
+import { CanvasRenderer, DEFAULT_TILE_SIZE } from '../src/render/canvasRenderer';
 
 const DIRS: readonly { dir: Direction; dx: number; dy: number }[] = [
   { dir: 'up', dx: 0, dy: -1 },
@@ -476,74 +480,122 @@ describe('21-Floor Structural, Sprite & Map Integrity Audit', () => {
     expect(issues).toEqual([]);
   });
 
-  it('verifies all 6 Hero Ranks (0..5) x 4 directions x 2 frames have distinct 24x24 silhouettes and all 76+ sprites pass grid/palette integrity', () => {
+  it('verifies all 3 Hero Classes x 6 Ranks (0..5) x 4 directions x 2 frames have valid 24x24 sprites, distinct class palettes, distinct rank silhouettes, and all 76+ sprites pass integrity', () => {
     expect(HERO_RANK_SPRITES).toHaveLength(6);
 
+    const heroClasses: readonly HeroClassId[] = ['paladin', 'berserker', 'arcanist'];
     const directions: readonly Direction[] = ['down', 'up', 'left', 'right'];
     const themes: readonly ActTheme[] = ['act1', 'act2', 'act3'];
     const issues: string[] = [];
 
+    for (const cls of heroClasses) {
+      expect(HERO_CLASS_RANK_PALETTES[cls]).toHaveLength(6);
+    }
+
     const toBinaryMask = (grid: readonly string[]): string =>
       grid.map((row) => row.replace(/[^. ]/g, '#').replace(/ /g, '.')).join('\n');
 
-    // 1. Verify all 6 Hero Ranks x 4 directions x 2 frames are native 24x24 with valid palettes & distinct silhouettes
-    for (const dir of directions) {
-      const coloredSignatures = new Set<string>();
-      const silhouetteMasks = new Set<string>();
+    const toRenderedColorSignature = (grid: readonly string[], palette: Record<string, string>): string =>
+      grid
+        .map((row) =>
+          row
+            .split('')
+            .map((ch) => (ch === '.' || ch === ' ' ? '.' : (palette[ch] ?? '?')))
+            .join(','),
+        )
+        .join('\n');
 
-      for (let rank = 0; rank <= 5; rank++) {
-        const f0 = defaultSpriteAtlas.resolveSpec(`hero_${dir}`, 'act1', 0, rank);
-        const f1 = defaultSpriteAtlas.resolveSpec(`hero_${dir}`, 'act1', 1, rank);
+    // 1. Verify all 3 classes x 6 Hero Ranks x 4 directions x 2 frames (144 specs) are native 24x24 with valid palettes & distinct silhouettes
+    let verifiedHeroSpecs = 0;
 
-        for (const [frameIdx, spec] of [
-          [0, f0],
-          [1, f1],
-        ] as const) {
-          if (!spec) {
-            issues.push(`hero_${dir} rank ${rank} frame ${frameIdx}: resolveSpec returned null`);
-            continue;
-          }
-          if (spec.size !== HI_RES_SPRITE_SIZE) {
-            issues.push(`hero_${dir} rank ${rank} frame ${frameIdx}: expected size 24, got ${spec.size}`);
-          }
-          if (spec.grid.length !== HI_RES_SPRITE_SIZE) {
-            issues.push(`hero_${dir} rank ${rank} frame ${frameIdx}: expected 24 rows, got ${spec.grid.length}`);
-          }
-          let opaqueCount = 0;
-          for (let y = 0; y < spec.grid.length; y++) {
-            const row = spec.grid[y];
-            if (row.length !== HI_RES_SPRITE_SIZE) {
-              issues.push(`hero_${dir} rank ${rank} frame ${frameIdx} row ${y}: length ${row.length} != 24`);
+    for (const cls of heroClasses) {
+      for (const dir of directions) {
+        const coloredSignatures = new Set<string>();
+        const silhouetteMasks = new Set<string>();
+
+        for (let rank = 0; rank <= 5; rank++) {
+          const f0 = defaultSpriteAtlas.resolveSpec(`hero_${dir}`, 'act1', 0, rank, cls);
+          const f1 = defaultSpriteAtlas.resolveSpec(`hero_${dir}`, 'act1', 1, rank, cls);
+
+          for (const [frameIdx, spec] of [
+            [0, f0],
+            [1, f1],
+          ] as const) {
+            if (!spec) {
+              issues.push(`[${cls}] hero_${dir} rank ${rank} frame ${frameIdx}: resolveSpec returned null`);
+              continue;
             }
-            for (let x = 0; x < row.length; x++) {
-              const ch = row[x];
-              if (ch === '.' || ch === ' ') continue;
-              opaqueCount++;
-              if (!spec.palette[ch]) {
-                issues.push(`hero_${dir} rank ${rank} frame ${frameIdx} (${x},${y}): unmapped palette char "${ch}"`);
+            verifiedHeroSpecs++;
+            if (spec.size !== HI_RES_SPRITE_SIZE) {
+              issues.push(`[${cls}] hero_${dir} rank ${rank} frame ${frameIdx}: expected size 24, got ${spec.size}`);
+            }
+            if (spec.grid.length !== HI_RES_SPRITE_SIZE) {
+              issues.push(`[${cls}] hero_${dir} rank ${rank} frame ${frameIdx}: expected 24 rows, got ${spec.grid.length}`);
+            }
+            let opaqueCount = 0;
+            for (let y = 0; y < spec.grid.length; y++) {
+              const row = spec.grid[y];
+              if (row.length !== HI_RES_SPRITE_SIZE) {
+                issues.push(`[${cls}] hero_${dir} rank ${rank} frame ${frameIdx} row ${y}: length ${row.length} != 24`);
+              }
+              for (let x = 0; x < row.length; x++) {
+                const ch = row[x];
+                if (ch === '.' || ch === ' ') continue;
+                opaqueCount++;
+                if (!spec.palette[ch]) {
+                  issues.push(`[${cls}] hero_${dir} rank ${rank} frame ${frameIdx} (${x},${y}): unmapped palette char "${ch}"`);
+                }
               }
             }
+            if (opaqueCount < 40) {
+              issues.push(`[${cls}] hero_${dir} rank ${rank} frame ${frameIdx}: suspiciously sparse (${opaqueCount} opaque px)`);
+            }
           }
-          if (opaqueCount < 40) {
-            issues.push(`hero_${dir} rank ${rank} frame ${frameIdx}: suspiciously sparse (${opaqueCount} opaque px)`);
+
+          if (f0 && f1) {
+            coloredSignatures.add(toRenderedColorSignature(f0.grid, f0.palette));
+            silhouetteMasks.add(toBinaryMask(f0.grid));
+            if (f0.grid.join('\n') === f1.grid.join('\n')) {
+              issues.push(`[${cls}] hero_${dir} rank ${rank}: frame 0 and frame 1 are identical (no animation)`);
+            }
           }
         }
 
-        if (f0 && f1) {
-          coloredSignatures.add(f0.grid.join('\n'));
-          silhouetteMasks.add(toBinaryMask(f0.grid));
-          if (f0.grid.join('\n') === f1.grid.join('\n')) {
-            issues.push(`hero_${dir} rank ${rank}: frame 0 and frame 1 are identical (no animation)`);
-          }
+        // All 6 ranks MUST have genuinely different silhouettes (not palette swaps!)
+        if (coloredSignatures.size !== 6) {
+          issues.push(`[${cls}] hero_${dir}: expected 6 unique rank sprites, got ${coloredSignatures.size}`);
+        }
+        if (silhouetteMasks.size !== 6) {
+          issues.push(`[${cls}] hero_${dir}: expected 6 distinct opaque silhouettes across ranks 0..5, got ${silhouetteMasks.size}`);
         }
       }
+    }
 
-      // All 6 ranks MUST have genuinely different silhouettes (not palette swaps!)
-      if (coloredSignatures.size !== 6) {
-        issues.push(`hero_${dir}: expected 6 unique rank grids, got ${coloredSignatures.size}`);
+    expect(verifiedHeroSpecs).toBe(3 * 6 * 4 * 2); // 144
+
+    // 1b. Verify paladin, berserker, and arcanist have genuinely DISTINCT palettes at every rank 0..5 & direction
+    for (let rank = 0; rank <= 5; rank++) {
+      const paletteSignatures = new Set<string>();
+      for (const cls of heroClasses) {
+        const pal = getHeroRankPalette(rank, cls);
+        const sortedEntries = Object.entries(pal).sort(([a], [b]) => a.localeCompare(b));
+        paletteSignatures.add(JSON.stringify(sortedEntries));
       }
-      if (silhouetteMasks.size !== 6) {
-        issues.push(`hero_${dir}: expected 6 distinct opaque silhouettes across ranks 0..5, got ${silhouetteMasks.size}`);
+      if (paletteSignatures.size !== 3) {
+        issues.push(`Rank ${rank}: expected 3 distinct class palettes across paladin/berserker/arcanist, got ${paletteSignatures.size}`);
+      }
+
+      for (const dir of directions) {
+        const renderedClassSigs = new Set<string>();
+        for (const cls of heroClasses) {
+          const spec = defaultSpriteAtlas.resolveSpec(`hero_${dir}`, 'act1', 0, rank, cls);
+          if (spec) {
+            renderedClassSigs.add(toRenderedColorSignature(spec.grid, spec.palette));
+          }
+        }
+        if (renderedClassSigs.size !== 3) {
+          issues.push(`Rank ${rank} hero_${dir}: rendered sprites for paladin/berserker/arcanist must be visually distinct (got ${renderedClassSigs.size} unique)`);
+        }
       }
     }
 
@@ -610,6 +662,47 @@ describe('21-Floor Structural, Sprite & Map Integrity Audit', () => {
 
     expect(issues).toEqual([]);
   });
+
+  it('verifies CanvasRenderer default tileSize is 96 (exact LCM of 16 and 24) with crisp 1056x1056 logical canvas and class sync', () => {
+    expect(DEFAULT_TILE_SIZE).toBe(96);
+    expect(DEFAULT_TILE_SIZE % 16).toBe(0);
+    expect(DEFAULT_TILE_SIZE % 24).toBe(0);
+
+    const mockCtx = {
+      imageSmoothingEnabled: true,
+      setTransform: () => {},
+      clearRect: () => {},
+      fillRect: () => {},
+      save: () => {},
+      restore: () => {},
+    } as unknown as CanvasRenderingContext2D;
+
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      getContext: (kind: string) => (kind === '2d' ? mockCtx : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 748, height: 748 }),
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = new CanvasRenderer(mockCanvas);
+    expect(renderer.getTileSize()).toBe(96);
+    expect(renderer.getLogicalSize()).toBe(96 * GRID_SIZE);
+    expect(mockCanvas.width).toBe(1056);
+    expect(mockCanvas.height).toBe(1056);
+    expect(mockCtx.imageSmoothingEnabled).toBe(false);
+
+    // Verify class state sync on renderer
+    expect(renderer.getActiveHeroClass()).toBe('paladin');
+    renderer.setHeroClass('berserker');
+    expect(renderer.getActiveHeroClass()).toBe('berserker');
+    renderer.setHeroClass('arcanist');
+    expect(renderer.getActiveHeroClass()).toBe('arcanist');
+
+    // Verify canvasPointToGrid maps enlarged 748x748 display rect accurately to 11x11 tiles
+    expect(renderer.canvasPointToGrid(1, 1)).toEqual({ x: 0, y: 0 });
+    expect(renderer.canvasPointToGrid(374, 374)).toEqual({ x: 5, y: 5 });
+    expect(renderer.canvasPointToGrid(747, 747)).toEqual({ x: 10, y: 10 });
+  });
 });
 
 // =============================================================================
@@ -619,6 +712,8 @@ describe('21-Floor Structural, Sprite & Map Integrity Audit', () => {
 type BuildStrategy = 'atk_leaning' | 'balanced' | 'casual_skip_optional_secrets';
 
 interface PlaythroughReport {
+  heroClass: HeroClassId;
+  endingHeroClass: HeroClassId | undefined;
   strategy: BuildStrategy;
   endingId: EndingId;
   grade: string;
@@ -642,6 +737,8 @@ interface PlaythroughReport {
   usedPickaxeCount: number;
   usedHolyWaterCount: number;
   gotSilverCross: boolean;
+  defeated7fBoss: boolean;
+  defeated14fBoss: boolean;
   defeated18fBoss: boolean;
   triggered18fTwist: boolean;
   defeatedFinalBoss: boolean;
@@ -925,8 +1022,10 @@ function visitAndUseShop(
 function runPlaythrough(
   strategy: BuildStrategy,
   targetEnding: EndingId,
+  heroClass: HeroClassId = 'paladin',
 ): PlaythroughReport {
   const engine = new GameEngine(GAME_CONTENT, {
+    heroClass,
     saveManager: new SaveManager(createMemoryStorage()),
     autoSaveOnFloorChange: true,
   });
@@ -1412,7 +1511,11 @@ function runPlaythrough(
           recovered = visitAndUseShop(engine, 'npc_altar_2', 'shop_altar_2', () => 'altar2_hp') > 0;
         }
       }
-      if (!recovered && engine.getState().visitedFloors.includes(4) && p.gold >= 40) {
+      if (
+        !recovered &&
+        engine.getState().visitedFloors.includes(4) &&
+        p.gold >= engine.getShopOptionCost('shop_merchant', 'merch_potion')
+      ) {
         recovered = visitAndUseShop(engine, 'npc_merchant', 'shop_merchant', () => 'merch_potion') > 0;
       }
       if (!recovered) break;
@@ -1433,6 +1536,8 @@ function runPlaythrough(
   const finalState = engine.getState();
   const finalRankDef = engine.getHeroRankDef();
   return {
+    heroClass,
+    endingHeroClass: finalState.ending?.heroClass,
     strategy,
     endingId: finalState.ending?.endingId ?? targetEnding,
     grade: finalState.ending?.grade ?? 'NONE',
@@ -1456,27 +1561,33 @@ function runPlaythrough(
     usedPickaxeCount,
     usedHolyWaterCount,
     gotSilverCross: finalState.player.hasSilverCross,
+    defeated7fBoss: Boolean(finalState.storyFlags['boss_7f_defeated']),
+    defeated14fBoss: Boolean(finalState.storyFlags['boss_14f_defeated']),
     defeated18fBoss: Boolean(finalState.storyFlags['boss_18f_defeated']),
     triggered18fTwist: Boolean(finalState.storyFlags['twist_18f_revealed']),
     defeatedFinalBoss: Boolean(finalState.storyFlags['boss_21f_defeated']),
   };
 }
 
-describe('Full 1F -> 21F Dual-Strategy & Dual-Ending Walkthrough', () => {
+describe('Full 1F -> 21F 3-Class, Dual-Strategy & Dual-Ending Walkthrough', () => {
   const formatSummary = (r: PlaythroughReport): string =>
-    `[${r.strategy}] ending=${r.endingId} grade=${r.grade} rank=${r.finalRank}(${r.finalRankTitle}) lv=${r.finalLevel} rankUps=[${r.ranksTriggered.join(',')}] hp=${r.remainingHp} atk=${r.atk} def=${r.def} secrets=${r.secretsFound}/${r.totalSecrets} steps=${r.steps} pickaxesUsed=${r.usedPickaxeCount} holyWatersUsed=${r.usedHolyWaterCount} keysLeft=(Y:${r.keysLeft.yellow},B:${r.keysLeft.blue},R:${r.keysLeft.red})`;
+    `[${r.heroClass}/${r.strategy}] ending=${r.endingId} grade=${r.grade} rank=${r.finalRank}(${r.finalRankTitle}) lv=${r.finalLevel} rankUps=[${r.ranksTriggered.join(',')}] hp=${r.remainingHp} atk=${r.atk} def=${r.def} secrets=${r.secretsFound}/${r.totalSecrets} steps=${r.steps} pickaxesUsed=${r.usedPickaxeCount} holyWatersUsed=${r.usedHolyWaterCount} keysLeft=(Y:${r.keysLeft.yellow},B:${r.keysLeft.blue},R:${r.keysLeft.red})`;
 
   it(
-    'clears 1F -> 21F with ATK-leaning build, ascends to Rank 5, triggers 18F twist, uses all relics, and reaches "dawn" ending with healthy margin',
+    '[Paladin] clears 1F -> 21F with ATK-leaning build, defeats all 4 Bosses, ascends to Rank 5, triggers 18F twist, and reaches "dawn" ending with healthy margin',
     () => {
-      const report = runPlaythrough('atk_leaning', 'dawn');
+      const report = runPlaythrough('atk_leaning', 'dawn', 'paladin');
       console.log(formatSummary(report));
+      expect(report.heroClass).toBe('paladin');
+      expect(report.endingHeroClass).toBe('paladin');
       expect(report.finalRank).toBe(5);
       expect(report.finalRankTitle).toBe('微光终焉统帅');
       expect(report.finalLevel).toBeGreaterThanOrEqual(30);
       expect(report.ranksTriggered).toContain(5);
       expect(report.ranksTriggered.length).toBeGreaterThanOrEqual(4);
       expect(report.levelUpCount).toBeGreaterThanOrEqual(20);
+      expect(report.defeated7fBoss).toBe(true);
+      expect(report.defeated14fBoss).toBe(true);
       expect(report.defeated18fBoss).toBe(true);
       expect(report.triggered18fTwist).toBe(true);
       expect(report.defeatedFinalBoss).toBe(true);
@@ -1495,16 +1606,20 @@ describe('Full 1F -> 21F Dual-Strategy & Dual-Ending Walkthrough', () => {
   );
 
   it(
-    'clears 1F -> 21F with Balanced build, ascends to Rank 5, triggers 18F twist, uses all relics, and reaches "seal" ending with healthy margin',
+    '[Paladin] clears 1F -> 21F with Balanced build, defeats all 4 Bosses, ascends to Rank 5, triggers 18F twist, and reaches "seal" ending with healthy margin',
     () => {
-      const report = runPlaythrough('balanced', 'seal');
+      const report = runPlaythrough('balanced', 'seal', 'paladin');
       console.log(formatSummary(report));
+      expect(report.heroClass).toBe('paladin');
+      expect(report.endingHeroClass).toBe('paladin');
       expect(report.finalRank).toBe(5);
       expect(report.finalRankTitle).toBe('微光终焉统帅');
       expect(report.finalLevel).toBeGreaterThanOrEqual(30);
       expect(report.ranksTriggered).toContain(5);
       expect(report.ranksTriggered.length).toBeGreaterThanOrEqual(4);
       expect(report.levelUpCount).toBeGreaterThanOrEqual(20);
+      expect(report.defeated7fBoss).toBe(true);
+      expect(report.defeated14fBoss).toBe(true);
       expect(report.defeated18fBoss).toBe(true);
       expect(report.triggered18fTwist).toBe(true);
       expect(report.defeatedFinalBoss).toBe(true);
@@ -1523,14 +1638,18 @@ describe('Full 1F -> 21F Dual-Strategy & Dual-Ending Walkthrough', () => {
   );
 
   it(
-    'clears 1F -> 21F even with a casual build skipping optional cracked secrets and still ascends to Rank 5 (Modern Friendly margin)',
+    '[Paladin] clears 1F -> 21F even with a casual build skipping optional cracked secrets and still ascends to Rank 5 (Modern Friendly margin)',
     () => {
-      const report = runPlaythrough('casual_skip_optional_secrets', 'dawn');
+      const report = runPlaythrough('casual_skip_optional_secrets', 'dawn', 'paladin');
       console.log(formatSummary(report));
+      expect(report.heroClass).toBe('paladin');
+      expect(report.endingHeroClass).toBe('paladin');
       expect(report.finalRank).toBe(5);
       expect(report.finalRankTitle).toBe('微光终焉统帅');
       expect(report.ranksTriggered).toContain(5);
       expect(report.ranksTriggered.length).toBeGreaterThanOrEqual(4);
+      expect(report.defeated7fBoss).toBe(true);
+      expect(report.defeated14fBoss).toBe(true);
       expect(report.defeated18fBoss).toBe(true);
       expect(report.triggered18fTwist).toBe(true);
       expect(report.defeatedFinalBoss).toBe(true);
@@ -1538,6 +1657,72 @@ describe('Full 1F -> 21F Dual-Strategy & Dual-Ending Walkthrough', () => {
       expect(report.endingId).toBe('dawn');
       expect(report.remainingHp).toBeGreaterThanOrEqual(500);
       expect(report.secretsFound).toBe(1); // Only 12F Pickaxe secret wall opened
+    },
+    25000,
+  );
+
+  it(
+    '[Berserker] clears 1F -> 21F via legal moves, defeats all 4 Bosses, ascends to Rank 5, triggers 18F twist, and reaches "dawn" ending with healthy margin',
+    () => {
+      const report = runPlaythrough('atk_leaning', 'dawn', 'berserker');
+      console.log(formatSummary(report));
+      expect(report.heroClass).toBe('berserker');
+      expect(report.endingHeroClass).toBe('berserker');
+      expect(report.finalRank).toBe(5);
+      expect(report.finalRankTitle).toBe('微光终焉统帅');
+      expect(report.finalLevel).toBeGreaterThanOrEqual(30);
+      expect(report.ranksTriggered).toContain(5);
+      expect(report.ranksTriggered.length).toBeGreaterThanOrEqual(4);
+      expect(report.levelUpCount).toBeGreaterThanOrEqual(20);
+      expect(report.defeated7fBoss).toBe(true);
+      expect(report.defeated14fBoss).toBe(true);
+      expect(report.defeated18fBoss).toBe(true);
+      expect(report.triggered18fTwist).toBe(true);
+      expect(report.defeatedFinalBoss).toBe(true);
+      expect(report.finalFloor).toBe(21);
+      expect(report.endingId).toBe('dawn');
+      expect(['S', 'A', 'B']).toContain(report.grade);
+      expect(report.remainingHp).toBeGreaterThanOrEqual(1000);
+      expect(report.usedMonsterBook).toBe(true);
+      expect(report.usedTeleporter).toBe(true);
+      expect(report.gotSilverCross).toBe(true);
+      expect(report.usedPickaxeCount).toBeGreaterThanOrEqual(2);
+      expect(report.usedHolyWaterCount).toBeGreaterThanOrEqual(1);
+      expect(report.secretsFound).toBe(TOTAL_SECRETS);
+      // Berserker identity check: high ATK leaning finish
+      expect(report.atk).toBeGreaterThan(report.def);
+    },
+    25000,
+  );
+
+  it(
+    '[Arcanist] clears 1F -> 21F via legal moves, defeats all 4 Bosses, ascends to Rank 5, triggers 18F twist, and reaches "seal" ending with healthy margin',
+    () => {
+      const report = runPlaythrough('balanced', 'seal', 'arcanist');
+      console.log(formatSummary(report));
+      expect(report.heroClass).toBe('arcanist');
+      expect(report.endingHeroClass).toBe('arcanist');
+      expect(report.finalRank).toBe(5);
+      expect(report.finalRankTitle).toBe('微光终焉统帅');
+      expect(report.finalLevel).toBeGreaterThanOrEqual(30);
+      expect(report.ranksTriggered).toContain(5);
+      expect(report.ranksTriggered.length).toBeGreaterThanOrEqual(4);
+      expect(report.levelUpCount).toBeGreaterThanOrEqual(20);
+      expect(report.defeated7fBoss).toBe(true);
+      expect(report.defeated14fBoss).toBe(true);
+      expect(report.defeated18fBoss).toBe(true);
+      expect(report.triggered18fTwist).toBe(true);
+      expect(report.defeatedFinalBoss).toBe(true);
+      expect(report.finalFloor).toBe(21);
+      expect(report.endingId).toBe('seal');
+      expect(['S', 'A', 'B']).toContain(report.grade);
+      expect(report.remainingHp).toBeGreaterThanOrEqual(1000);
+      expect(report.usedMonsterBook).toBe(true);
+      expect(report.usedTeleporter).toBe(true);
+      expect(report.gotSilverCross).toBe(true);
+      expect(report.usedPickaxeCount).toBeGreaterThanOrEqual(2);
+      expect(report.usedHolyWaterCount).toBeGreaterThanOrEqual(1);
+      expect(report.secretsFound).toBe(TOTAL_SECRETS);
     },
     25000,
   );

@@ -1,20 +1,34 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Modal & Overlay Manager
- * Handles Title Screen, Monster Book, Floor Teleporter, Gold Altar / EXP Elder Shops,
- * Story Dialogue & Choices, Save / Load Manager, and Dual-Ending Victory Screen.
+ * 《微光魔塔》(Tower of Ember) — Modal, Title 3-Class Selector & Boss Cinema Manager
+ * Handles Title Screen (with 3-Class Selection Deck), Monster Book (with class perks),
+ * Floor Teleporter, Gold Altar / EXP Elder Shops (with effective discount/penalty sync),
+ * Story Dialogue & Choices, Save / Load Manager, Dual-Ending Victory Screen,
+ * and 3-Phase Dramatic Boss Entrance & Turn-by-Turn Clash Cinema.
  */
 
 import {
+  DEFAULT_HERO_CLASS,
+  HERO_CLASSES,
+  HERO_CLASS_LIST,
   TOTAL_FLOORS,
   computeHeroLevel,
   computeHeroRank,
+  getHeroClassDef,
   getHeroRankDef,
+  type BossBattleStep,
+  type BossBattleTranscript,
   type DialogueNode,
+  type Direction,
+  type EffectiveShopOption,
   type EndingResult,
   type FloorMonsterEntry,
   type GameState,
+  type HeroClassId,
+  type HeroRank,
   type ItemDef,
   type ItemId,
+  type MonsterDef,
+  type MonsterId,
   type MonsterTag,
   type MonsterTrait,
   type NpcId,
@@ -38,14 +52,25 @@ export type ActiveModalType =
   | 'save'
   | 'ending';
 
+export interface BossCinemaRequest {
+  floor: number;
+  monster: MonsterDef;
+  heroClass: HeroClassId;
+  heroRank: HeroRank;
+  heroLevel: number;
+  transcript: BossBattleTranscript;
+  onComplete: () => void;
+}
+
 export interface ModalCallbacks {
   getState: () => GameState;
   getFloorMonsters: () => FloorMonsterEntry[];
   getDialogue: (id: string) => DialogueNode | undefined;
   getShop: (id: string) => ShopDefinition | undefined;
+  getEffectiveShopOption: (shopId: string, optionId: string) => EffectiveShopOption | null;
   getItems: () => Record<ItemId, ItemDef>;
   getSaveSlots: () => Record<SaveSlotId, SaveSlotMeta | null>;
-  onStartNewGame: () => void;
+  onStartNewGame: (heroClass: HeroClassId) => void;
   onContinueGame: (slotId: SaveSlotId) => void;
   onTeleport: (floor: number) => void;
   onShopBuy: (shopId: string, optionId: string) => { ok: boolean; message?: string };
@@ -55,6 +80,34 @@ export interface ModalCallbacks {
   onSaveSlot: (slotId: SaveSlotId) => SaveSlotMeta | null;
   onLoadSlot: (slotId: SaveSlotId) => boolean;
   onPlaySelect: () => void;
+  onPlayHit: (rank: HeroRank) => void;
+  onPlayBossFinisher: () => void;
+  renderCinemaHeroAura: (
+    ctx: CanvasRenderingContext2D,
+    rank: HeroRank,
+    timeMs: number,
+    cx: number,
+    cy: number,
+    tileSize: number,
+    heroClass: HeroClassId
+  ) => void;
+  renderCinemaSlash: (
+    ctx: CanvasRenderingContext2D,
+    rank: HeroRank,
+    progress: number,
+    cx: number,
+    cy: number,
+    tileSize: number,
+    angle: number,
+    heroClass: HeroClassId
+  ) => void;
+  getHeroSpriteCanvas: (
+    dir: Direction,
+    rank: HeroRank,
+    heroClass: HeroClassId,
+    frame: number
+  ) => HTMLCanvasElement | null;
+  getMonsterSpriteCanvas: (id: MonsterId, frame: number) => HTMLCanvasElement | null;
 }
 
 const TRAIT_LABELS: Record<MonsterTrait, string> = {
@@ -69,6 +122,92 @@ const TAG_LABELS: Record<MonsterTag, string> = {
   demon: '恶魔',
   boss: '首领',
 };
+
+const BOSS_BATTLE_CRIES: Partial<Record<MonsterId, string>> = {
+  boss_skeleton_captain: '「踏入石窟深处者，先接我这双刃白骨斩！」',
+  boss_blood_lord: '「区区凡躯也敢窥探血月？你的生机归我了！」',
+  boss_false_demon_king: '「……退下吧，勇者！你根本不知道拔剑会唤醒什么！」',
+  boss_primordial_shadow: '「千年封印已碎——吞噬微光的永夜，就此降临！」',
+};
+
+interface BossArenaPalette {
+  auraInner: string;
+  auraOuter: string;
+  shatter: readonly string[];
+  bolt: string;
+}
+
+const BOSS_ARENA_PALETTES: Partial<Record<MonsterId, BossArenaPalette>> = {
+  boss_skeleton_captain: {
+    auraInner: 'rgba(230, 198, 117, 0.36)',
+    auraOuter: 'rgba(148, 163, 184, 0.14)',
+    shatter: ['#f8fafc', '#cbd5e1', '#e6c675', '#94a3b8'],
+    bolt: '#fbbf24',
+  },
+  boss_blood_lord: {
+    auraInner: 'rgba(239, 68, 68, 0.44)',
+    auraOuter: 'rgba(153, 27, 27, 0.16)',
+    shatter: ['#ef4444', '#fca5a5', '#991b1b', '#f8fafc'],
+    bolt: '#f87171',
+  },
+  boss_false_demon_king: {
+    auraInner: 'rgba(249, 115, 22, 0.42)',
+    auraOuter: 'rgba(220, 38, 38, 0.16)',
+    shatter: ['#f97316', '#fde047', '#dc2626', '#44403c'],
+    bolt: '#fb923c',
+  },
+  boss_primordial_shadow: {
+    auraInner: 'rgba(168, 85, 247, 0.42)',
+    auraOuter: 'rgba(244, 63, 94, 0.18)',
+    shatter: ['#c084fc', '#818cf8', '#f43f5e', '#f8fafc'],
+    bolt: '#c084fc',
+  },
+};
+
+const DEFAULT_BOSS_PALETTE: BossArenaPalette = {
+  auraInner: 'rgba(239, 68, 68, 0.38)',
+  auraOuter: 'rgba(200, 155, 60, 0.14)',
+  shatter: ['#f87171', '#fbbf24', '#e5e7eb', '#b91c1c'],
+  bolt: '#f87171',
+};
+
+interface CinemaPopup {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  startTime: number;
+  durationMs: number;
+  fontSize: number;
+}
+
+interface CinemaParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  startTime: number;
+  durationMs: number;
+  gravity: number;
+}
+
+interface CinemaSlashFx {
+  target: 'hero' | 'boss';
+  startTime: number;
+  durationMs: number;
+  angle: number;
+  isMagic?: boolean;
+  isDouble?: boolean;
+  isCross?: boolean;
+  isBurst?: boolean;
+}
+
+interface CinemaDrainBeam {
+  startTime: number;
+  durationMs: number;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -105,20 +244,58 @@ export function computeShopOptionCost(
   return option.cost ?? 0;
 }
 
-function formatOptionGain(option: ShopOption, items: Record<ItemId, ItemDef>): string {
-  if (option.description) return option.description;
+function formatEffectiveOptionGain(
+  option: ShopOption,
+  effective: EffectiveShopOption | null,
+  items: Record<ItemId, ItemDef>
+): HTMLElement {
+  const wrap = el('div', 'shop-opt-gain');
+  const hp = effective ? effective.hp : (option.hp ?? 0);
+  const atk = effective ? effective.atk : (option.atk ?? 0);
+  const def = effective ? effective.def : (option.def ?? 0);
+  const keys = effective ? effective.keys : (option.keys ?? {});
+
   const parts: string[] = [];
-  if (option.hp) parts.push(`生命 +${option.hp}`);
-  if (option.atk) parts.push(`攻击 +${option.atk}`);
-  if (option.def) parts.push(`防御 +${option.def}`);
-  if (option.keys?.yellow) parts.push(`黄钥匙 +${option.keys.yellow}`);
-  if (option.keys?.blue) parts.push(`蓝钥匙 +${option.keys.blue}`);
-  if (option.keys?.red) parts.push(`红钥匙 +${option.keys.red}`);
+  if (hp) parts.push(`生命 +${hp}`);
+  if (atk) parts.push(`攻击 +${atk}`);
+  if (def) parts.push(`防御 +${def}`);
+  if (keys.yellow) parts.push(`黄钥匙 +${keys.yellow}`);
+  if (keys.blue) parts.push(`蓝钥匙 +${keys.blue}`);
+  if (keys.red) parts.push(`红钥匙 +${keys.red}`);
   if (option.itemId) {
     const item = items[option.itemId];
     parts.push(`获得 ${item ? item.name : option.itemId}`);
   }
-  return parts.join(' · ') || option.label;
+
+  const baseText =
+    effective?.defPenalized
+      ? parts.join(' · ') || option.label
+      : (option.description || parts.join(' · ') || option.label);
+
+  wrap.appendChild(document.createTextNode(baseText));
+
+  if (effective?.defPenalized) {
+    wrap.appendChild(
+      el('span', 'shop-penalty-note tabular', `(剑豪短板 原+${effective.originalDef})`)
+    );
+  }
+
+  return wrap;
+}
+
+function buildClassPill(heroClass?: HeroClassId): HTMLSpanElement {
+  const cls = getHeroClassDef(heroClass);
+  const pill = el('span', 'hero-class-pill', cls.name);
+  pill.dataset.class = cls.id;
+  return pill;
+}
+
+function formatStarterKeys(keys: { yellow: number; blue: number; red: number }): string {
+  const parts: string[] = [];
+  if (keys.yellow > 0) parts.push(`黄${keys.yellow}`);
+  if (keys.blue > 0) parts.push(`蓝${keys.blue}`);
+  if (keys.red > 0) parts.push(`红${keys.red}`);
+  return parts.join(' ');
 }
 
 export class ModalManager {
@@ -126,6 +303,7 @@ export class ModalManager {
   private readonly cb: ModalCallbacks;
 
   private activeModal: ActiveModalType = null;
+  private selectedClass: HeroClassId = DEFAULT_HERO_CLASS;
   private activeDialogueId: string | null = null;
   private dialogueLineIndex = 0;
   private activeShopId: string | null = null;
@@ -134,12 +312,20 @@ export class ModalManager {
   private confirmRestartPending = false;
   private latestContinueSlot: SaveSlotId | null = null;
 
-  // DOM elements
+  // Boss Cinema state
+  private bossCinemaActive = false;
+  private bossCinemaRafId: number | null = null;
+  private bossCinemaCompleteCb: (() => void) | null = null;
+
+  // Title DOM elements
   private readonly titleOverlay = document.getElementById('title-overlay');
+  private readonly classDeck = document.getElementById('class-selector-deck');
+  private readonly titleStartLabel = document.getElementById('title-start-label');
   private readonly btnStartNew = document.getElementById('btn-start-new') as HTMLButtonElement | null;
   private readonly btnStartContinue = document.getElementById('btn-start-continue') as HTMLButtonElement | null;
   private readonly titleContinueMeta = document.getElementById('title-continue-meta');
 
+  // Shared Modal DOM elements
   private readonly backdrop = document.getElementById('modal-backdrop');
   private readonly panel = document.getElementById('modal-panel');
   private readonly titleEl = document.getElementById('modal-title');
@@ -148,17 +334,130 @@ export class ModalManager {
   private readonly footerEl = document.getElementById('modal-footer');
   private readonly btnClose = document.getElementById('btn-modal-close') as HTMLButtonElement | null;
 
+  // Boss Cinema DOM elements
+  private readonly bossCinemaEl = document.getElementById('boss-cinema');
+  private readonly bcKicker = document.getElementById('boss-cinema-kicker');
+  private readonly bcRound = document.getElementById('boss-cinema-round');
+  private readonly btnSkipBossCinema = document.getElementById('btn-skip-boss-cinema') as HTMLButtonElement | null;
+  private readonly bcHeroName = document.getElementById('boss-cinema-hero-name');
+  private readonly bcHeroHpText = document.getElementById('boss-cinema-hero-hp-text');
+  private readonly bcHeroHpFill = document.getElementById('boss-cinema-hero-hp-fill');
+  private readonly bcBossName = document.getElementById('boss-cinema-boss-name');
+  private readonly bcBossHpText = document.getElementById('boss-cinema-boss-hp-text');
+  private readonly bcBossHpFill = document.getElementById('boss-cinema-boss-hp-fill');
+  private readonly bcCanvas = document.getElementById('boss-cinema-canvas') as HTMLCanvasElement | null;
+  private readonly bcCry = document.getElementById('boss-cinema-cry');
+  private readonly bcMeta = document.getElementById('boss-cinema-meta');
+
   constructor(sprites: SpriteUrlProvider, callbacks: ModalCallbacks) {
     this.sprites = sprites;
     this.cb = callbacks;
+    this.hydrateClassSelector();
     this.bindStaticEvents();
   }
 
+  private hydrateClassSelector(): void {
+    for (const cls of HERO_CLASS_LIST) {
+      const spriteImg = document.getElementById(
+        `title-class-sprite-${cls.id}`
+      ) as HTMLImageElement | null;
+      if (spriteImg) {
+        // Render Rank 3 hero so each class's signature palette & armor silhouette shine immediately
+        spriteImg.src = this.sprites.hero('down', 3, cls.id);
+      }
+
+      const card = this.classDeck?.querySelector<HTMLButtonElement>(
+        `[data-select-class="${cls.id}"]`
+      );
+      if (!card) continue;
+
+      const nameEl = card.querySelector('.class-card-name');
+      if (nameEl) nameEl.textContent = cls.name;
+      const enEl = card.querySelector('.class-card-en');
+      if (enEl) enEl.textContent = cls.enName.toUpperCase();
+      const taglineEl = card.querySelector('.class-card-tagline');
+      if (taglineEl) taglineEl.textContent = cls.tagline;
+
+      const statsEl = card.querySelector('.class-card-stats');
+      if (statsEl) {
+        const s = cls.startingStats;
+        statsEl.innerHTML = '';
+        const hpSpan = el('span');
+        hpSpan.appendChild(document.createTextNode('血 '));
+        hpSpan.appendChild(el('b', '', String(s.hp)));
+        const atkSpan = el('span');
+        atkSpan.appendChild(document.createTextNode('攻 '));
+        atkSpan.appendChild(el('b', '', String(s.atk)));
+        const defSpan = el('span');
+        defSpan.appendChild(document.createTextNode('防 '));
+        defSpan.appendChild(el('b', '', String(s.def)));
+        const keySpan = el('span', 'class-keys', formatStarterKeys(s.keys));
+        statsEl.append(hpSpan, atkSpan, defSpan, keySpan);
+      }
+
+      const perksEl = card.querySelector('.class-card-perks');
+      if (perksEl) {
+        perksEl.innerHTML = '';
+        for (const p of cls.perkSummary.slice(0, 2)) {
+          perksEl.appendChild(el('li', '', p));
+        }
+      }
+
+      const tradeEl = card.querySelector('.class-card-tradeoff');
+      if (tradeEl) tradeEl.textContent = `短板：${cls.tradeoffSummary}`;
+    }
+
+    this.applySelectedClass(this.selectedClass, false);
+  }
+
+  public getSelectedClass(): HeroClassId {
+    return this.selectedClass;
+  }
+
+  public selectClass(heroClass: HeroClassId): void {
+    this.applySelectedClass(heroClass, true);
+  }
+
+  public cycleSelectedClass(delta: -1 | 1): void {
+    const ids = HERO_CLASS_LIST.map((c) => c.id);
+    const curIdx = ids.indexOf(this.selectedClass);
+    const nextIdx = (curIdx + delta + ids.length) % ids.length;
+    this.applySelectedClass(ids[nextIdx], true);
+  }
+
+  private applySelectedClass(heroClass: HeroClassId, playSound: boolean): void {
+    this.selectedClass = heroClass;
+    const cls = getHeroClassDef(heroClass);
+
+    const cards = this.classDeck?.querySelectorAll<HTMLButtonElement>('[data-select-class]');
+    cards?.forEach((card) => {
+      const isSel = card.dataset.selectClass === heroClass;
+      card.classList.toggle('selected', isSel);
+      card.setAttribute('aria-checked', isSel ? 'true' : 'false');
+    });
+
+    if (this.titleStartLabel) {
+      this.titleStartLabel.textContent = `以【${cls.name}】开始闯塔`;
+    }
+    if (playSound) {
+      this.cb.onPlaySelect();
+    }
+  }
+
   private bindStaticEvents(): void {
+    const cards = this.classDeck?.querySelectorAll<HTMLButtonElement>('[data-select-class]');
+    cards?.forEach((card) => {
+      const clsId = card.dataset.selectClass as HeroClassId | undefined;
+      if (!clsId) return;
+      card.addEventListener('click', () => {
+        this.applySelectedClass(clsId, true);
+      });
+    });
+
     this.btnStartNew?.addEventListener('click', () => {
       this.cb.onPlaySelect();
       this.hideTitle();
-      this.cb.onStartNewGame();
+      this.cb.onStartNewGame(this.selectedClass);
     });
 
     this.btnStartContinue?.addEventListener('click', () => {
@@ -178,14 +477,27 @@ export class ModalManager {
         this.requestClose();
       }
     });
+
+    this.btnSkipBossCinema?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.skipBossCinema();
+    });
+
+    this.bcCanvas?.addEventListener('click', () => {
+      this.skipBossCinema();
+    });
   }
 
   public isTitleOpen(): boolean {
     return Boolean(this.titleOverlay && !this.titleOverlay.classList.contains('hidden'));
   }
 
+  public isBossCinemaOpen(): boolean {
+    return this.bossCinemaActive;
+  }
+
   public isAnyModalOpen(): boolean {
-    return this.activeModal !== null;
+    return this.activeModal !== null || this.bossCinemaActive;
   }
 
   public getActiveModal(): ActiveModalType {
@@ -194,6 +506,7 @@ export class ModalManager {
 
   public showTitle(): void {
     this.closeInternal();
+    this.hydrateClassSelector();
     this.refreshTitleContinueButton();
     this.titleOverlay?.classList.remove('hidden');
     if (this.latestContinueSlot && this.btnStartContinue) {
@@ -220,9 +533,13 @@ export class ModalManager {
     if (newest) {
       this.latestContinueSlot = newest.slotId;
       this.btnStartContinue.classList.remove('hidden');
-      const tag = newest.slotId === 'auto_floor' ? '自动存档' : `存档槽 ${newest.slotId.replace('slot_', '')}`;
+      const tag =
+        newest.slotId === 'auto_floor'
+          ? '自动存档'
+          : `存档槽 ${newest.slotId.replace('slot_', '')}`;
+      const clsName = getHeroClassDef(newest.heroClass).name;
       this.titleContinueMeta.textContent =
-        `${tag} · ${newest.floor}F ${newest.floorTitle} · HP ${newest.hp} · 攻${newest.atk}/防${newest.def}`;
+        `${tag} · ${clsName} · ${newest.floor}F ${newest.floorTitle} · HP ${newest.hp} · 攻${newest.atk}/防${newest.def}`;
     } else {
       this.latestContinueSlot = null;
       this.btnStartContinue.classList.add('hidden');
@@ -230,6 +547,10 @@ export class ModalManager {
   }
 
   public requestClose(): void {
+    if (this.bossCinemaActive) {
+      this.skipBossCinema();
+      return;
+    }
     if (this.activeModal === null) return;
 
     // Dialogue cannot be skipped blindly if it has mandatory story choices (e.g. 21F ending),
@@ -270,6 +591,10 @@ export class ModalManager {
 
   /** Called when pressing Enter / Space while a modal is open. */
   public handleConfirmKey(): boolean {
+    if (this.bossCinemaActive) {
+      this.skipBossCinema();
+      return true;
+    }
     if (this.isTitleOpen()) {
       return false;
     }
@@ -304,7 +629,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 1. Monster Book Modal (Key M)
+  // 1. Monster Book Modal (Key M) — Class + Rank Perks Synced
   // =========================================================================
   public openMonsterBook(): void {
     const state = this.cb.getState();
@@ -328,20 +653,23 @@ export class ModalManager {
 
     if (!this.bodyEl || !this.footerEl) return;
 
+    const heroClass: HeroClassId = state.player.heroClass ?? DEFAULT_HERO_CLASS;
+    const cls = getHeroClassDef(heroClass);
     const heroRank = computeHeroRank(state.player);
     const rankDef = getHeroRankDef(heroRank);
     const heroLevel = computeHeroLevel(state.player);
 
     const heroStrip = el('div', 'mb-hero-strip');
     const heroAvatar = el('img', 'pixel-icon mb-hero-avatar');
-    heroAvatar.src = this.sprites.hero('down', heroRank);
-    heroAvatar.alt = rankDef.title;
-    heroAvatar.style.borderColor = rankDef.accentColor;
+    heroAvatar.src = this.sprites.hero('down', heroRank, heroClass);
+    heroAvatar.alt = `${cls.name} · ${rankDef.title}`;
+    heroAvatar.style.borderColor = cls.accentColor;
     heroStrip.appendChild(heroAvatar);
 
     const heroSummary = el('div', 'mb-hero-summary');
     const line1 = el('div', 'mb-hero-line1');
     line1.appendChild(el('span', 'hero-level-pill tabular', `Lv.${heroLevel}`));
+    line1.appendChild(buildClassPill(heroClass));
     const rankSpan = el('span', 'mb-hero-rank-name', rankDef.title);
     rankSpan.style.color = rankDef.accentColor;
     line1.appendChild(rankSpan);
@@ -354,26 +682,41 @@ export class ModalManager {
     );
     heroSummary.appendChild(line1);
 
+    // Active Class + Rank Perks Strip
     const perksLine = el('div', 'mb-hero-perks');
-    let hasPerkBadge = false;
+    if (cls.extraPhysReduce > 0) {
+      perksLine.appendChild(el('span', 'perk-chip perk-def', `圣盾减伤 -${cls.extraPhysReduce}`));
+    }
+    if (cls.firstHitMult > 1) {
+      perksLine.appendChild(el('span', 'perk-chip perk-dmg', `居合首击 ${cls.firstHitMult}×`));
+    }
+    if (cls.killLeechRate > 0) {
+      perksLine.appendChild(
+        el('span', 'perk-chip perk-heal', `斩杀吸血 ${Math.round(cls.killLeechRate * 100)}%`)
+      );
+    }
+    if (cls.magicDefRatio > 0) {
+      perksLine.appendChild(
+        el('span', 'perk-chip perk-def', `秘法魔抗 ${Math.round(cls.magicDefRatio * 100)}%防`)
+      );
+    }
+    if (cls.goldShopDiscount < 1) {
+      perksLine.appendChild(
+        el('span', 'perk-chip', `金币商店 ${Math.round(cls.goldShopDiscount * 100)}折`)
+      );
+    }
     if (rankDef.flatBonusDmg > 0) {
-      perksLine.appendChild(el('span', 'perk-chip perk-dmg', `伤害 +${rankDef.flatBonusDmg}`));
-      hasPerkBadge = true;
+      perksLine.appendChild(el('span', 'perk-chip perk-dmg', `境界锋芒 +${rankDef.flatBonusDmg}`));
     }
     if (rankDef.physDmgReduce > 0) {
-      perksLine.appendChild(el('span', 'perk-chip perk-def', `物理减伤 -${rankDef.physDmgReduce}`));
-      hasPerkBadge = true;
+      perksLine.appendChild(el('span', 'perk-chip perk-def', `境界减伤 -${rankDef.physDmgReduce}`));
     }
-    if (rankDef.postKillHeal > 0) {
-      perksLine.appendChild(el('span', 'perk-chip perk-heal', `战后回血 +${rankDef.postKillHeal}`));
-      hasPerkBadge = true;
+    const effectiveRankHeal = Math.round(rankDef.postKillHeal * cls.postKillHealMult);
+    if (effectiveRankHeal > 0) {
+      perksLine.appendChild(el('span', 'perk-chip perk-heal', `战后回血 +${effectiveRankHeal}`));
     }
     if (state.player.hasSilverCross) {
       perksLine.appendChild(el('span', 'mb-cross-active', '✝ 圣银十字架：亡灵/恶魔 2×'));
-      hasPerkBadge = true;
-    }
-    if (!hasPerkBadge) {
-      perksLine.appendChild(el('span', 'perk-chip muted', '境界提升后将解锁额外伤害、减伤与战后回血'));
     }
     heroSummary.appendChild(perksLine);
 
@@ -408,7 +751,6 @@ export class ModalManager {
 
     const top = el('div', 'mb-top');
 
-    // Crisp 48x48 nearest-neighbor pixel sprite (2x exact for 24x24 Boss/Elites, 3x exact for 16x16)
     const spriteBox = el('div', 'mb-sprite-box');
     const img = el('img', 'pixel-icon');
     img.src = this.sprites.monster(monster.id);
@@ -416,7 +758,7 @@ export class ModalManager {
     spriteBox.appendChild(img);
     top.appendChild(spriteBox);
 
-    // Name, traits, and 5 stats
+    // Name, traits, tags, and active Class combat bonuses
     const identity = el('div', 'mb-identity');
     const nameLine = el('div', 'mb-name-line');
     nameLine.appendChild(el('span', 'mb-name', monster.name));
@@ -431,6 +773,16 @@ export class ModalManager {
     }
     if (preview.hasCrossBonus) {
       nameLine.appendChild(el('span', 'mb-cross-tag', '✝ 2×'));
+    }
+    if (preview.hasFirstHitBurst && !preview.cannotBreakDef) {
+      nameLine.appendChild(
+        el('span', 'mb-class-tag tag-iaido tabular', `居合首击 1.6× (${preview.firstHitDamage})`)
+      );
+    }
+    if (preview.magicMitigated > 0) {
+      nameLine.appendChild(
+        el('span', 'mb-class-tag tag-magic-res tabular', `魔抗抵消 -${preview.magicMitigated}`)
+      );
     }
     identity.appendChild(nameLine);
 
@@ -451,7 +803,7 @@ export class ModalManager {
     identity.appendChild(statsGrid);
     top.appendChild(identity);
 
-    // Live Damage Column (including post-kill heal badge when active)
+    // Live Damage Column (with class leech & post-kill heal badges)
     const dmgCol = el('div', 'mb-dmg-col');
     const dmgPill = el(
       'span',
@@ -460,7 +812,12 @@ export class ModalManager {
     );
     dmgCol.appendChild(dmgPill);
 
-    if (preview.canWin && preview.postKillHeal > 0) {
+    if (preview.canWin && preview.killLeechHeal > 0) {
+      dmgCol.appendChild(
+        el('span', 'mb-class-tag tag-leech tabular', `斩杀吸血 +${preview.killLeechHeal}`)
+      );
+    }
+    if (preview.canWin && preview.postKillHeal > preview.killLeechHeal) {
       dmgCol.appendChild(
         el('span', 'mb-heal-badge tabular', `战后回血 +${preview.postKillHeal}`)
       );
@@ -509,9 +866,10 @@ export class ModalManager {
 
       if (preview.nextDefThreshold) {
         const span = el('span', 'mb-threshold-def');
+        const isMagic = monster.traits.includes('magic');
         span.appendChild(document.createTextNode('🛡 再 '));
         span.appendChild(el('strong', 'tabular', `+${preview.nextDefThreshold.needDef} 防`));
-        span.appendChild(document.createTextNode(' 可减伤，'));
+        span.appendChild(document.createTextNode(isMagic ? ' 可抵消魔攻，' : ' 可减伤，'));
         span.appendChild(el('span', 'mb-threshold-save tabular', `省 ${preview.nextDefThreshold.savedHp} 血`));
         tips.push(span);
       }
@@ -611,7 +969,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 3. Gold Altar / EXP Elder Shop Modal (Multi-buy without closing!)
+  // 3. Gold Altar / EXP Elder Shop Modal (Effective Class Discount & DEF Sync)
   // =========================================================================
   public openShop(shopId: string): void {
     const shop = this.cb.getShop(shopId);
@@ -632,6 +990,7 @@ export class ModalManager {
   private renderShop(shop: ShopDefinition): void {
     const state = this.cb.getState();
     const items = this.cb.getItems();
+    const cls = getHeroClassDef(state.player.heroClass);
     const isGold = shop.currency === 'gold';
     const currentCurrency = isGold ? state.player.gold : state.player.exp;
     const currencyName = isGold ? '金币' : '经验';
@@ -656,6 +1015,21 @@ export class ModalManager {
     headCard.appendChild(el('div', 'shop-intro', shop.greeting));
     this.bodyEl.appendChild(headCard);
 
+    // Class-specific shop perk/penalty transparency banner
+    if (isGold && cls.goldShopDiscount < 1) {
+      const pct = Math.round(cls.goldShopDiscount * 100);
+      const banner = el('div', 'shop-class-banner is-arcanist');
+      banner.appendChild(el('span', '', `🔮 ${cls.name}专属特权：全金币交易享 ${pct} 折优惠`));
+      banner.appendChild(el('span', 'shop-discount-pill', `${pct}折`));
+      this.bodyEl.appendChild(banner);
+    } else if (cls.shopDefPenalty > 0 && shop.options.some((o) => (o.def ?? 0) > 0)) {
+      const banner = el('div', 'shop-class-banner is-berserker');
+      banner.appendChild(
+        el('span', '', `🩸 ${cls.name}流派短板：本处加防选项实际效果 -${cls.shopDefPenalty}（已透明折算）`)
+      );
+      this.bodyEl.appendChild(banner);
+    }
+
     // Live currency & player stats strip
     const ledger = el('div', 'shop-ledger-strip');
     const curEl = el(
@@ -678,7 +1052,8 @@ export class ModalManager {
         continue;
       }
 
-      const cost = computeShopOptionCost(shop, opt, state);
+      const effective = this.cb.getEffectiveShopOption(shop.id, opt.id);
+      const cost = effective ? effective.cost : computeShopOptionCost(shop, opt, state);
       const countKey = `${shop.id}:${opt.id}`;
       const bought = state.shopOptionCounts[countKey] ?? 0;
       const soldOut = opt.maxPurchases !== undefined && bought >= opt.maxPurchases;
@@ -686,18 +1061,34 @@ export class ModalManager {
 
       const row = el('div', 'shop-option-row');
       const info = el('div', 'shop-opt-info');
-      const titleLine = opt.maxPurchases !== undefined
-        ? `${opt.label} (${bought}/${opt.maxPurchases})`
-        : opt.label;
-      info.appendChild(el('div', 'shop-opt-title', titleLine));
-      info.appendChild(el('div', 'shop-opt-gain', formatOptionGain(opt, items)));
+      const titleLine =
+        opt.maxPurchases !== undefined
+          ? `${opt.label} (${bought}/${opt.maxPurchases})`
+          : opt.label;
+      const titleEl = el('div', 'shop-opt-title', titleLine);
+      if (effective?.discounted && !soldOut) {
+        titleEl.appendChild(
+          el('span', 'shop-discount-pill', `${Math.round(cls.goldShopDiscount * 100)}折`)
+        );
+      }
+      info.appendChild(titleEl);
+      info.appendChild(formatEffectiveOptionGain(opt, effective, items));
       row.appendChild(info);
 
       const buyBtn = el(
         'button',
-        `${canAfford ? 'btn-brass' : 'btn-stone'} shop-opt-buy tabular`,
-        soldOut ? '已售罄' : `${cost} ${currencyName}`
+        `${canAfford ? 'btn-brass' : 'btn-stone'} shop-opt-buy tabular`
       );
+      if (soldOut) {
+        buyBtn.textContent = '已售罄';
+      } else if (effective?.discounted && effective.originalCost > effective.cost) {
+        const del = el('del', 'shop-price-orig', String(effective.originalCost));
+        buyBtn.appendChild(del);
+        buyBtn.appendChild(document.createTextNode(`${cost} ${currencyName}`));
+      } else {
+        buyBtn.textContent = `${cost} ${currencyName}`;
+      }
+
       buyBtn.id = `btn-shop-opt-${opt.id}`;
       buyBtn.type = 'button';
       buyBtn.disabled = !canAfford;
@@ -764,9 +1155,10 @@ export class ModalManager {
   }
 
   private renderDialogue(node: DialogueNode): void {
-    const lines = node.lines.length > 0
-      ? node.lines
-      : [{ speaker: node.title ?? '神秘声音', text: '...' }];
+    const lines =
+      node.lines.length > 0
+        ? node.lines
+        : [{ speaker: node.title ?? '神秘声音', text: '...' }];
     const idx = Math.min(this.dialogueLineIndex, lines.length - 1);
     const line = lines[idx];
     const isLastLine = idx >= lines.length - 1;
@@ -842,7 +1234,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 5. Save / Load Manager Modal (Key S)
+  // 5. Save / Load Manager Modal (Key L / Ctrl+S) — Shows Hero Class
   // =========================================================================
   public openSaveModal(): void {
     this.saveFeedback = '';
@@ -852,6 +1244,8 @@ export class ModalManager {
 
   private renderSaveModal(): void {
     const slots = this.cb.getSaveSlots();
+    const currentClass = this.cb.getState().player.heroClass ?? this.selectedClass;
+
     this.openShell(
       'save',
       '存档与读档',
@@ -878,6 +1272,9 @@ export class ModalManager {
       nameRow.appendChild(document.createTextNode(def.label));
       if (def.isAuto) {
         nameRow.appendChild(el('span', 'save-slot-badge', 'AUTO'));
+      }
+      if (meta) {
+        nameRow.appendChild(buildClassPill(meta.heroClass));
       }
       info.appendChild(nameRow);
 
@@ -944,7 +1341,17 @@ export class ModalManager {
     fb.id = 'save-feedback';
     this.bodyEl.appendChild(fb);
 
-    // Footer: Restart (two-click confirm) + Close
+    // Footer: Return to Title (switch class) + Restart same class + Close
+    const titleBtn = el('button', 'btn-stone', '切换职业');
+    titleBtn.id = 'btn-save-title';
+    titleBtn.type = 'button';
+    titleBtn.addEventListener('click', () => {
+      this.cb.onPlaySelect();
+      this.selectedClass = currentClass;
+      this.showTitle();
+    });
+    this.footerEl.appendChild(titleBtn);
+
     const restartBtn = el(
       'button',
       'btn-stone',
@@ -956,12 +1363,12 @@ export class ModalManager {
       this.cb.onPlaySelect();
       if (!this.confirmRestartPending) {
         this.confirmRestartPending = true;
-        this.saveFeedback = '再次点击「确认重新开始」将从 1F 开始新局（手动存档保留）';
+        this.saveFeedback = `再次点击「确认重新开始」将以【${getHeroClassDef(currentClass).name}】从 1F 重新开局`;
         this.renderSaveModal();
         return;
       }
       this.closeInternal();
-      this.cb.onStartNewGame();
+      this.cb.onStartNewGame(currentClass);
     });
     this.footerEl.appendChild(restartBtn);
 
@@ -973,7 +1380,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 6. Dual-Ending Victory & Grading Modal
+  // 6. Dual-Ending Victory & Grading Modal (Displays Hero Class + Portrait)
   // =========================================================================
   public openEnding(result: EndingResult): void {
     const state = this.cb.getState();
@@ -982,6 +1389,9 @@ export class ModalManager {
         ? 'ENDING I · GUARDIAN OF THE SEAL'
         : 'ENDING II · BREAKER OF FATE';
 
+    const heroClass: HeroClassId =
+      result.heroClass ?? state.player.heroClass ?? DEFAULT_HERO_CLASS;
+    const cls = getHeroClassDef(heroClass);
     const heroRank = computeHeroRank(state.player);
     const rankDef = getHeroRankDef(heroRank);
     const heroLevel = computeHeroLevel(state.player);
@@ -989,7 +1399,7 @@ export class ModalManager {
     this.openShell(
       'ending',
       '微光魔塔 · 通关结算',
-      `Lv.${heroLevel} ${rankDef.title}`,
+      `${cls.name} · Lv.${heroLevel} ${rankDef.title}`,
       'narrow',
       true
     );
@@ -1005,14 +1415,35 @@ export class ModalManager {
     gradeBadge.appendChild(el('span', 'ending-grade-label', 'RANK'));
     plaque.appendChild(gradeBadge);
 
+    // Hero Class & Ascension Showcase
+    const showcase = el('div', 'ending-hero-showcase');
+    const avatar = el('img', 'pixel-icon ending-hero-avatar');
+    avatar.src = this.sprites.hero('down', heroRank, heroClass);
+    avatar.alt = `${cls.name} ${rankDef.title}`;
+    avatar.style.borderColor = cls.accentColor;
+    showcase.appendChild(avatar);
+
+    const heroInfo = el('div', 'ending-hero-info');
+    const badgesRow = el('div', 'ending-hero-badges');
+    badgesRow.appendChild(buildClassPill(heroClass));
+    badgesRow.appendChild(el('span', 'hero-level-pill tabular', `Lv.${heroLevel}`));
+    heroInfo.appendChild(badgesRow);
+    const rankLabel = el('div', 'ending-hero-rank', rankDef.title);
+    rankLabel.style.color = rankDef.accentColor;
+    heroInfo.appendChild(rankLabel);
+    showcase.appendChild(heroInfo);
+    plaque.appendChild(showcase);
+
     plaque.appendChild(el('p', 'ending-epilogue', result.epilogue));
 
     const metrics = el('div', 'ending-metrics');
     const metricItems: Array<[string, string]> = [
+      ['通关职业', cls.name],
       ['总行进步数', `${result.steps.toLocaleString()} 步`],
       ['剩余生命值', `${result.remainingHp.toLocaleString()} HP`],
       ['暗墙探索率', `${result.secretsFound} / ${result.totalSecrets}`],
       ['最终攻防', `${state.player.atk} 攻 / ${state.player.def} 防`],
+      ['最终境界', `Lv.${heroLevel} · ${rankDef.title}`],
     ];
 
     for (const [label, val] of metricItems) {
@@ -1034,14 +1465,762 @@ export class ModalManager {
     });
     this.footerEl.appendChild(loadBtn);
 
+    const titleBtn = el('button', 'btn-stone', '换职业再战');
+    titleBtn.id = 'btn-ending-title';
+    titleBtn.type = 'button';
+    titleBtn.addEventListener('click', () => {
+      this.cb.onPlaySelect();
+      this.selectedClass = heroClass;
+      this.showTitle();
+    });
+    this.footerEl.appendChild(titleBtn);
+
     const restartBtn = el('button', 'btn-brass', '再次闯塔');
     restartBtn.id = 'btn-ending-restart';
     restartBtn.type = 'button';
     restartBtn.addEventListener('click', () => {
       this.cb.onPlaySelect();
       this.closeInternal();
-      this.cb.onStartNewGame();
+      this.cb.onStartNewGame(heroClass);
     });
     this.footerEl.appendChild(restartBtn);
+  }
+
+  // =========================================================================
+  // 7. Dramatic Boss Entrance & Turn-by-Turn Clash Cinema (~1.5–2.2s)
+  // =========================================================================
+  public openBossCinema(req: BossCinemaRequest): void {
+    // Cancel any lingering session safely
+    this.stopBossCinemaLoop();
+
+    if (!this.bossCinemaEl || !this.bcCanvas) {
+      req.onComplete();
+      return;
+    }
+
+    const ctx = this.bcCanvas.getContext('2d');
+    if (!ctx) {
+      req.onComplete();
+      return;
+    }
+
+    const { floor, monster, heroClass, heroRank, heroLevel, transcript } = req;
+    const cls = getHeroClassDef(heroClass);
+    const palette = BOSS_ARENA_PALETTES[monster.id] ?? DEFAULT_BOSS_PALETTE;
+
+    this.bossCinemaActive = true;
+    this.bossCinemaCompleteCb = req.onComplete;
+
+    // Populate header, fighters, battle cry, and combat trait/class meta strip
+    if (this.bcKicker) {
+      this.bcKicker.textContent = `⚔ ${floor}F BOSS 决战 · ${monster.name}`;
+    }
+    if (this.bcRound) {
+      this.bcRound.textContent = '首领登场！';
+    }
+    if (this.bcHeroName) {
+      this.bcHeroName.textContent = `${cls.name} Lv.${heroLevel}`;
+    }
+    if (this.bcBossName) {
+      this.bcBossName.textContent = monster.name;
+    }
+    if (this.bcCry) {
+      this.bcCry.textContent =
+        BOSS_BATTLE_CRIES[monster.id] ?? `「敢于直面${monster.name}的勇者，拿出你的全部锋芒吧！」`;
+    }
+    if (this.bcMeta) {
+      this.bcMeta.innerHTML = '';
+      for (const trait of monster.traits) {
+        this.bcMeta.appendChild(el('span', `trait-badge trait-${trait}`, TRAIT_LABELS[trait]));
+      }
+      if (transcript.hasCrossBonus) {
+        this.bcMeta.appendChild(el('span', 'mb-cross-tag', '✝ 圣银十字架 2×'));
+      }
+      if (transcript.hasFirstHitBurst) {
+        this.bcMeta.appendChild(el('span', 'mb-class-tag tag-iaido', '居合首击 1.6×'));
+      }
+      if (transcript.magicMitigated > 0) {
+        this.bcMeta.appendChild(
+          el('span', 'mb-class-tag tag-magic-res tabular', `魔抗减免 -${transcript.magicMitigated}`)
+        );
+      }
+      if (transcript.postKillHeal > 0) {
+        this.bcMeta.appendChild(
+          el('span', 'mb-class-tag tag-leech tabular', `战后回血 +${transcript.postKillHeal}`)
+        );
+      }
+    }
+
+    const heroHpBase = Math.max(1, transcript.initialHeroHp);
+    const bossHpBase = Math.max(1, transcript.initialBossHp);
+    const updateBars = (heroHp: number, bossHp: number): void => {
+      const hClamped = Math.max(0, Math.round(heroHp));
+      const bClamped = Math.max(0, Math.round(bossHp));
+      const hPct = Math.max(0, Math.min(100, (hClamped / heroHpBase) * 100));
+      const bPct = Math.max(0, Math.min(100, (bClamped / bossHpBase) * 100));
+
+      if (this.bcHeroHpText) {
+        this.bcHeroHpText.textContent = `${hClamped.toLocaleString()} / ${transcript.initialHeroHp.toLocaleString()}`;
+      }
+      if (this.bcHeroHpFill) {
+        this.bcHeroHpFill.style.width = `${hPct.toFixed(1)}%`;
+        this.bcHeroHpFill.classList.toggle('low-hp', hPct < 30);
+      }
+      if (this.bcBossHpText) {
+        this.bcBossHpText.textContent = `${bClamped.toLocaleString()} / ${transcript.initialBossHp.toLocaleString()}`;
+      }
+      if (this.bcBossHpFill) {
+        this.bcBossHpFill.style.width = `${bPct.toFixed(1)}%`;
+      }
+    };
+
+    updateBars(transcript.initialHeroHp, transcript.initialBossHp);
+    this.bossCinemaEl.classList.remove('hidden');
+
+    // Choreography timing budget: Phase 1 (550ms) + Phase 2 (900-1250ms adaptive) + Phase 3 (380ms)
+    const PHASE1_MS = 550;
+    const PHASE3_MS = 380;
+    const steps = transcript.steps;
+    const stepCount = Math.max(1, steps.length);
+    const targetClashMs = stepCount <= 4 ? 880 : stepCount <= 10 ? 1040 : 1200;
+    const stepMs = Math.max(26, Math.min(220, Math.round(targetClashMs / stepCount)));
+    const phase2Ms = stepCount * stepMs;
+    const totalMs = PHASE1_MS + phase2Ms + PHASE3_MS;
+
+    const W = this.bcCanvas.width;
+    const H = this.bcCanvas.height;
+    const baseHeroX = W * 0.25;
+    const baseBossX = W * 0.75;
+    const actorY = H * 0.56;
+    const heroDrawSize = 120; // exact 5x of 24x24 pixel art
+    const bossDrawSize = 144; // exact 6x of 24x24 pixel art
+
+    const startTime = performance.now();
+    let executedStepIdx = 0;
+    let finisherTriggered = false;
+    let lastHitSfxAt = -999;
+
+    // Live animation effect queues
+    const popups: CinemaPopup[] = [];
+    const particles: CinemaParticle[] = [];
+    const slashes: CinemaSlashFx[] = [];
+    const drainBeams: CinemaDrainBeam[] = [];
+
+    let heroLungeStart = -999;
+    let bossLungeStart = -999;
+    let heroFlashStart = -999;
+    let bossFlashStart = -999;
+    let shakeStart = -999;
+    let shakeIntensity = 0;
+    let screenFlashStart = -999;
+    let screenFlashAlpha = 0;
+    let finisherStart = -999;
+
+    const spawnSparks = (
+      x: number,
+      y: number,
+      count: number,
+      colors: readonly string[],
+      speedScale = 1,
+      nowMs: number
+    ): void => {
+      for (let i = 0; i < count; i++) {
+        const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+        const spd = (90 + Math.random() * 190) * speedScale;
+        particles.push({
+          x: x + (Math.random() - 0.5) * 24,
+          y: y + (Math.random() - 0.5) * 24,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd - 40,
+          size: 4 + Math.floor(Math.random() * 5),
+          color: colors[i % colors.length],
+          startTime: nowMs,
+          durationMs: 280 + Math.random() * 260,
+          gravity: 420,
+        });
+      }
+    };
+
+    const triggerStep = (step: BossBattleStep, nowMs: number): void => {
+      updateBars(step.heroHpAfter, step.bossHpAfter);
+
+      if (this.bcRound) {
+        this.bcRound.textContent =
+          step.kind === 'vampire_drain'
+            ? '血月吸血！'
+            : `第 ${step.round} / ${transcript.rounds} 回合`;
+      }
+
+      if (step.kind === 'vampire_drain') {
+        drainBeams.push({ startTime: nowMs, durationMs: Math.max(200, stepMs + 90) });
+        heroFlashStart = nowMs;
+        shakeStart = nowMs;
+        shakeIntensity = 6;
+        popups.push({
+          x: baseHeroX,
+          y: actorY - 64,
+          text: `-${step.damage} 血月吸血`,
+          color: '#f87171',
+          startTime: nowMs,
+          durationMs: 560,
+          fontSize: 20,
+        });
+        spawnSparks(baseHeroX, actorY, 12, ['#ef4444', '#fca5a5', '#991b1b'], 0.85, nowMs);
+        if (nowMs - lastHitSfxAt >= 65) {
+          this.cb.onPlayHit(0);
+          lastHitSfxAt = nowMs;
+        }
+        return;
+      }
+
+      if (step.kind === 'hero_strike') {
+        heroLungeStart = nowMs;
+        bossFlashStart = nowMs;
+        shakeStart = nowMs;
+        shakeIntensity = step.isFirstHitBurst || step.isCrossBonus || step.isFinisher ? 8 : 4.5;
+
+        const angle = step.round % 2 === 1 ? -Math.PI / 4 : Math.PI / 5;
+        slashes.push({
+          target: 'boss',
+          startTime: nowMs,
+          durationMs: Math.max(180, Math.min(280, stepMs + 110)),
+          angle,
+          isCross: step.isCrossBonus,
+          isBurst: step.isFirstHitBurst,
+        });
+
+        popups.push({
+          x: baseBossX + (Math.random() - 0.5) * 26,
+          y: actorY - 58,
+          text: `-${step.damage}`,
+          color: step.isFirstHitBurst ? '#ff8585' : step.isCrossBonus ? '#fde047' : '#fff7ed',
+          startTime: nowMs,
+          durationMs: 460,
+          fontSize: step.isFirstHitBurst || step.isCrossBonus ? 26 : 21,
+        });
+
+        if (step.isFirstHitBurst) {
+          popups.push({
+            x: baseBossX,
+            y: actorY - 94,
+            text: '居合 1.6×!',
+            color: '#fca5a5',
+            startTime: nowMs,
+            durationMs: 620,
+            fontSize: 18,
+          });
+        } else if (step.isCrossBonus) {
+          popups.push({
+            x: baseBossX,
+            y: actorY - 92,
+            text: '✝ 圣光 2×',
+            color: '#fde047',
+            startTime: nowMs,
+            durationMs: 520,
+            fontSize: 17,
+          });
+        }
+
+        spawnSparks(
+          baseBossX,
+          actorY,
+          step.isFirstHitBurst ? 14 : 9,
+          [cls.accentColor, '#ffffff', '#fde047'],
+          0.95,
+          nowMs
+        );
+
+        if (nowMs - lastHitSfxAt >= 65) {
+          this.cb.onPlayHit(heroRank);
+          lastHitSfxAt = nowMs;
+        }
+        return;
+      }
+
+      // Boss counter-strike
+      bossLungeStart = nowMs;
+      heroFlashStart = nowMs;
+      shakeStart = nowMs;
+      shakeIntensity = step.isDoubleHit ? 6.5 : 4.5;
+
+      slashes.push({
+        target: 'hero',
+        startTime: nowMs,
+        durationMs: Math.max(170, Math.min(260, stepMs + 90)),
+        angle: Math.PI * 0.75,
+        isMagic: step.isMagic,
+        isDouble: step.isDoubleHit,
+      });
+
+      popups.push({
+        x: baseHeroX + (Math.random() - 0.5) * 20,
+        y: actorY - 58,
+        text: step.damage === 0 ? '0 格挡' : `-${step.damage}`,
+        color: step.damage === 0 ? '#4ade80' : '#f87171',
+        startTime: nowMs,
+        durationMs: 440,
+        fontSize: 20,
+      });
+
+      if (step.magicMitigated && step.magicMitigated > 0) {
+        popups.push({
+          x: baseHeroX,
+          y: actorY - 88,
+          text: `魔抗减免 -${step.magicMitigated}`,
+          color: '#38bdf8',
+          startTime: nowMs,
+          durationMs: 520,
+          fontSize: 15,
+        });
+      } else if (step.isDoubleHit) {
+        popups.push({
+          x: baseHeroX,
+          y: actorY - 88,
+          text: '二连击!',
+          color: '#fb923c',
+          startTime: nowMs,
+          durationMs: 450,
+          fontSize: 15,
+        });
+      } else if (step.isFirstStrike) {
+        popups.push({
+          x: baseHeroX,
+          y: actorY - 88,
+          text: '先攻!',
+          color: '#fbbf24',
+          startTime: nowMs,
+          durationMs: 450,
+          fontSize: 15,
+        });
+      }
+
+      spawnSparks(baseHeroX, actorY, 8, [palette.bolt, '#ffffff', '#f87171'], 0.8, nowMs);
+      if (nowMs - lastHitSfxAt >= 65) {
+        this.cb.onPlayHit(0);
+        lastHitSfxAt = nowMs;
+      }
+    };
+
+    const renderFrame = (nowMs: number): void => {
+      if (!this.bossCinemaActive) return;
+
+      const elapsed = nowMs - startTime;
+
+      // Advance transcript steps in exact deterministic order
+      if (elapsed >= PHASE1_MS) {
+        const clashElapsed = elapsed - PHASE1_MS;
+        const targetIdx = Math.min(steps.length, Math.floor(clashElapsed / stepMs) + 1);
+        while (executedStepIdx < targetIdx) {
+          triggerStep(steps[executedStepIdx], nowMs);
+          executedStepIdx += 1;
+        }
+      }
+
+      // Enter Phase 3 Finisher Burst
+      if (!finisherTriggered && elapsed >= PHASE1_MS + phase2Ms) {
+        finisherTriggered = true;
+        finisherStart = nowMs;
+        screenFlashStart = nowMs;
+        screenFlashAlpha = 0.72;
+        shakeStart = nowMs;
+        shakeIntensity = 11;
+        this.cb.onPlayBossFinisher();
+
+        if (this.bcRound) {
+          this.bcRound.textContent = 'BOSS 讨伐！';
+        }
+        updateBars(transcript.finalHeroHp, 0);
+
+        spawnSparks(baseBossX, actorY, 44, palette.shatter, 1.35, nowMs);
+        if (transcript.postKillHeal > 0) {
+          const healText =
+            transcript.killLeechHeal > 0 && transcript.rankHeal === 0
+              ? `+${transcript.postKillHeal} 斩杀吸血`
+              : `+${transcript.postKillHeal} 回血`;
+          popups.push({
+            x: baseHeroX,
+            y: actorY - 76,
+            text: healText,
+            color: '#4ade80',
+            startTime: nowMs,
+            durationMs: 650,
+            fontSize: 21,
+          });
+        }
+      }
+
+      // Compute camera shake
+      let sx = 0;
+      let sy = 0;
+      const shakeAge = nowMs - shakeStart;
+      if (shakeAge >= 0 && shakeAge < 220) {
+        const decay = 1 - shakeAge / 220;
+        sx = (Math.random() - 0.5) * 2 * shakeIntensity * decay;
+        sy = (Math.random() - 0.5) * 2 * shakeIntensity * decay;
+      }
+
+      ctx.save();
+      ctx.clearRect(0, 0, W, H);
+      ctx.translate(sx, sy);
+
+      // 1. Atmospheric Dark Dungeon Arena Backdrop
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+      bgGrad.addColorStop(0, '#140f0d');
+      bgGrad.addColorStop(0.62, '#1d1512');
+      bgGrad.addColorStop(1, '#0d0a09');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(-16, -16, W + 32, H + 32);
+
+      // Subtle arena floor line & glowing rune circle silhouettes
+      const floorY = actorY + 56;
+      ctx.strokeStyle = 'rgba(200, 155, 60, 0.28)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(24, floorY);
+      ctx.lineTo(W - 24, floorY);
+      ctx.stroke();
+
+      // Spotlight behind Hero (class-tinted)
+      const heroSpot = ctx.createRadialGradient(baseHeroX, actorY, 12, baseHeroX, actorY, 130);
+      heroSpot.addColorStop(0, cls.glowColor);
+      heroSpot.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = heroSpot;
+      ctx.fillRect(0, 0, W, H);
+
+      // Spotlight behind Boss (Boss-themed menacing glow)
+      const bossAliveAlpha = finisherTriggered
+        ? Math.max(0, 1 - (nowMs - finisherStart) / 220)
+        : 1;
+      if (bossAliveAlpha > 0) {
+        const bossPulse = 0.88 + 0.12 * Math.sin(nowMs * 0.012);
+        const bossSpot = ctx.createRadialGradient(
+          baseBossX,
+          actorY,
+          14,
+          baseBossX,
+          actorY,
+          148 * bossPulse
+        );
+        bossSpot.addColorStop(0, palette.auraInner);
+        bossSpot.addColorStop(0.6, palette.auraOuter);
+        bossSpot.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.save();
+        ctx.globalAlpha = bossAliveAlpha;
+        ctx.fillStyle = bossSpot;
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+      }
+
+      // Compute entrance slide & combat lunge offsets
+      const introP = Math.min(1, elapsed / 380);
+      const easeIntro = 1 - Math.pow(1 - introP, 3);
+      let heroX = baseHeroX - (1 - easeIntro) * 140;
+      let bossX = baseBossX + (1 - easeIntro) * 140;
+
+      const hLungeAge = nowMs - heroLungeStart;
+      if (hLungeAge >= 0 && hLungeAge < 170) {
+        const lp = hLungeAge / 170;
+        heroX += Math.sin(lp * Math.PI) * 98;
+      }
+      const bLungeAge = nowMs - bossLungeStart;
+      if (bLungeAge >= 0 && bLungeAge < 170) {
+        const lp = bLungeAge / 170;
+        bossX -= Math.sin(lp * Math.PI) * 92;
+      }
+
+      // Recoil on hit
+      const hFlashAge = nowMs - heroFlashStart;
+      if (hFlashAge >= 0 && hFlashAge < 130) {
+        heroX -= (1 - hFlashAge / 130) * 16;
+      }
+      const bFlashAge = nowMs - bossFlashStart;
+      if (bFlashAge >= 0 && bFlashAge < 130) {
+        bossX += (1 - bFlashAge / 130) * 18;
+      }
+
+      const animFrame = Math.floor(nowMs / 180) % 2;
+
+      // 2. Hero Aura + Crisp 24x24 Scaled Hero Sprite
+      this.cb.renderCinemaHeroAura(ctx, heroRank, nowMs, heroX, actorY + 8, 128, heroClass);
+      const heroSprite = this.cb.getHeroSpriteCanvas('right', heroRank, heroClass, animFrame);
+      if (heroSprite) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          heroSprite,
+          Math.round(heroX - heroDrawSize / 2),
+          Math.round(actorY - heroDrawSize / 2),
+          heroDrawSize,
+          heroDrawSize
+        );
+        if (hFlashAge >= 0 && hFlashAge < 120) {
+          ctx.globalAlpha = (1 - hFlashAge / 120) * 0.55;
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(
+            Math.round(heroX - heroDrawSize / 2),
+            Math.round(actorY - heroDrawSize / 2),
+            heroDrawSize,
+            heroDrawSize
+          );
+        }
+        ctx.restore();
+      }
+
+      // 3. Menacing Boss Aura Ring + Crisp 24x24 Scaled Boss Sprite
+      if (bossAliveAlpha > 0) {
+        ctx.save();
+        ctx.globalAlpha = bossAliveAlpha;
+
+        // Pulsing dark aura ring under Boss
+        const ringPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
+        ctx.save();
+        ctx.translate(bossX, actorY + 52);
+        ctx.scale(1, 0.36);
+        ctx.rotate(-nowMs * 0.0022);
+        ctx.strokeStyle = palette.bolt;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([12, 7]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 56 + ringPulse * 8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        const bossSprite = this.cb.getMonsterSpriteCanvas(monster.id, animFrame);
+        if (bossSprite) {
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(
+            bossSprite,
+            Math.round(bossX - bossDrawSize / 2),
+            Math.round(actorY - bossDrawSize / 2),
+            bossDrawSize,
+            bossDrawSize
+          );
+          if (bFlashAge >= 0 && bFlashAge < 110) {
+            ctx.globalAlpha = (1 - bFlashAge / 110) * 0.7;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(
+              Math.round(bossX - bossDrawSize / 2),
+              Math.round(actorY - bossDrawSize / 2),
+              bossDrawSize,
+              bossDrawSize
+            );
+          }
+        }
+        ctx.restore();
+      }
+
+      // 4. Phase 1 Dramatic Diagonal VS Clash Flash
+      if (elapsed >= 160 && elapsed < PHASE1_MS) {
+        const vp = (elapsed - 160) / (PHASE1_MS - 160);
+        const alpha = Math.sin(vp * Math.PI);
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.85;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(W * 0.5 + 36, H * 0.16);
+        ctx.lineTo(W * 0.5 - 36, H * 0.84);
+        ctx.stroke();
+
+        ctx.font = '900 44px "Noto Serif SC", serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#fef08a';
+        ctx.shadowColor = '#dc2626';
+        ctx.shadowBlur = 18;
+        ctx.fillText('VS', W * 0.5, H * 0.44);
+        ctx.restore();
+      }
+
+      // 5. Vampire Blood Siphon Wave (14F Blood Lord)
+      for (let i = drainBeams.length - 1; i >= 0; i--) {
+        const beam = drainBeams[i];
+        const bp = (nowMs - beam.startTime) / beam.durationMs;
+        if (bp >= 1) {
+          drainBeams.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.strokeStyle = `rgba(239, 68, 68, ${(1 - bp * 0.7).toFixed(3)})`;
+        ctx.lineWidth = 6 * (1 - bp * 0.4);
+        ctx.beginPath();
+        ctx.moveTo(heroX, actorY);
+        ctx.quadraticCurveTo(W * 0.5, actorY - 64, bossX, actorY);
+        ctx.stroke();
+
+        // Traveling blood droplets
+        for (let d = 0; d < 6; d++) {
+          const t = (bp * 1.4 + d * 0.16) % 1;
+          const bx = (1 - t) * (1 - t) * heroX + 2 * (1 - t) * t * (W * 0.5) + t * t * bossX;
+          const by = (1 - t) * (1 - t) * actorY + 2 * (1 - t) * t * (actorY - 64) + t * t * actorY;
+          ctx.fillStyle = '#fca5a5';
+          ctx.beginPath();
+          ctx.arc(bx, by, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 6. Active Rank Slash & Boss Strike VFX
+      for (let i = slashes.length - 1; i >= 0; i--) {
+        const sl = slashes[i];
+        const sp = (nowMs - sl.startTime) / sl.durationMs;
+        if (sp >= 1) {
+          slashes.splice(i, 1);
+          continue;
+        }
+        if (sl.target === 'boss') {
+          this.cb.renderCinemaSlash(ctx, heroRank, sp, baseBossX, actorY, 136, sl.angle, heroClass);
+          if (sl.isCross) {
+            ctx.save();
+            ctx.globalAlpha = (1 - sp) * 0.9;
+            ctx.strokeStyle = '#fde047';
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(baseBossX, actorY - 60);
+            ctx.lineTo(baseBossX, actorY + 60);
+            ctx.moveTo(baseBossX - 46, actorY - 12);
+            ctx.lineTo(baseBossX + 46, actorY - 12);
+            ctx.stroke();
+            ctx.restore();
+          }
+        } else {
+          // Boss attack slash / magic burst on Hero
+          ctx.save();
+          ctx.globalAlpha = 1 - sp * sp;
+          if (sl.isMagic) {
+            const rad = 18 + sp * 62;
+            ctx.strokeStyle = palette.bolt;
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(baseHeroX, actorY, rad, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            const offsets = sl.isDouble ? [-14, 14] : [0];
+            ctx.strokeStyle = palette.bolt;
+            ctx.lineWidth = 6;
+            ctx.lineCap = 'round';
+            for (const off of offsets) {
+              ctx.beginPath();
+              ctx.arc(baseHeroX + off, actorY, 54, -Math.PI * 0.4 + sp * 0.4, Math.PI * 0.55);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      // 7. Finisher Shockwaves + Boss Shatter Particles + Victory Stamp
+      if (finisherTriggered) {
+        const fp = Math.min(1, (nowMs - finisherStart) / PHASE3_MS);
+        ctx.save();
+        ctx.strokeStyle = `rgba(253, 224, 71, ${(1 - fp).toFixed(3)})`;
+        ctx.lineWidth = 5 * (1 - fp * 0.6);
+        ctx.beginPath();
+        ctx.arc(baseBossX, actorY, 24 + fp * 145, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // Bold "BOSS 讨伐！" celebration stamp
+        const stampScale = fp < 0.25 ? 1.38 - (fp / 0.25) * 0.38 : 1;
+        ctx.save();
+        ctx.translate(W * 0.5, H * 0.42);
+        ctx.scale(stampScale, stampScale);
+        ctx.font = '900 40px "Noto Serif SC", serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = '#1c100b';
+        ctx.strokeText('BOSS 讨伐！', 0, 0);
+        ctx.fillStyle = '#fde047';
+        ctx.shadowColor = '#ef4444';
+        ctx.shadowBlur = 16;
+        ctx.fillText('BOSS 讨伐！', 0, 0);
+        ctx.restore();
+      }
+
+      // 8. Pixel Sparks & Shatter Particles
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const pt = particles[i];
+        const age = (nowMs - pt.startTime) / 1000;
+        const p = (nowMs - pt.startTime) / pt.durationMs;
+        if (p >= 1) {
+          particles.splice(i, 1);
+          continue;
+        }
+        const px = pt.x + pt.vx * age;
+        const py = pt.y + pt.vy * age + 0.5 * pt.gravity * age * age;
+        ctx.save();
+        ctx.globalAlpha = 1 - p;
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(Math.round(px), Math.round(py), pt.size, pt.size);
+        ctx.restore();
+      }
+
+      // 9. Floating Damage & Skill Callout Popups
+      for (let i = popups.length - 1; i >= 0; i--) {
+        const pop = popups[i];
+        const p = (nowMs - pop.startTime) / pop.durationMs;
+        if (p >= 1) {
+          popups.splice(i, 1);
+          continue;
+        }
+        const py = pop.y - p * 34;
+        ctx.save();
+        ctx.globalAlpha = p > 0.72 ? 1 - (p - 0.72) / 0.28 : 1;
+        ctx.font = `900 ${pop.fontSize}px "JetBrains Mono", "Noto Sans SC", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(10, 8, 7, 0.92)';
+        ctx.strokeText(pop.text, pop.x, py);
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, pop.x, py);
+        ctx.restore();
+      }
+
+      // 10. Finisher White-Gold Screen Flash
+      const sfAge = nowMs - screenFlashStart;
+      if (sfAge >= 0 && sfAge < 220) {
+        ctx.save();
+        ctx.globalAlpha = (1 - sfAge / 220) * screenFlashAlpha;
+        ctx.fillStyle = '#fffbeb';
+        ctx.fillRect(-16, -16, W + 32, H + 32);
+        ctx.restore();
+      }
+
+      ctx.restore();
+
+      if (elapsed >= totalMs) {
+        this.finishBossCinema();
+        return;
+      }
+
+      this.bossCinemaRafId = window.requestAnimationFrame(renderFrame);
+    };
+
+    this.bossCinemaRafId = window.requestAnimationFrame(renderFrame);
+  }
+
+  public skipBossCinema(): void {
+    if (!this.bossCinemaActive) return;
+    this.finishBossCinema();
+  }
+
+  private stopBossCinemaLoop(): void {
+    if (this.bossCinemaRafId !== null) {
+      window.cancelAnimationFrame(this.bossCinemaRafId);
+      this.bossCinemaRafId = null;
+    }
+  }
+
+  private finishBossCinema(): void {
+    if (!this.bossCinemaActive) return;
+    this.bossCinemaActive = false;
+    this.stopBossCinemaLoop();
+    this.bossCinemaEl?.classList.add('hidden');
+    const cb = this.bossCinemaCompleteCb;
+    this.bossCinemaCompleteCb = null;
+    cb?.();
   }
 }

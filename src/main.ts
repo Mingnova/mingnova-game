@@ -1,25 +1,38 @@
 /**
  * 《微光魔塔》(Tower of Ember) — Application Entry Point & Orchestrator
- * Wires GameEngine, CanvasRenderer, SoundEngine, HudController, ModalManager,
+ * Wires GameEngine, enlarged 1056×1056 CanvasRenderer, 5-Track BGM SoundEngine,
+ * HudController, ModalManager (3-Class Selector + Boss Cinema),
  * throttled Arrow/WASD hold-to-walk keyboard controls, and Canvas tap/click interactions.
  */
 
 import { GameEngine } from './core/gameEngine';
-import type {
-  Direction,
-  EndingResult,
-  GameEvent,
-  GameState,
-  HeroRank,
-  ItemId,
-  MonsterId,
-  NpcId,
-  SaveSlotId,
+import {
+  DEFAULT_HERO_CLASS,
+  computeHeroLevel,
+  getHeroClassDef,
+  type BgmTrack,
+  type Direction,
+  type EndingResult,
+  type GameEvent,
+  type GameState,
+  type HeroClassId,
+  type HeroRank,
+  type ItemId,
+  type MonsterId,
+  type NpcId,
+  type SaveSlotId,
 } from './core/types';
 import { ENDINGS, GAME_CONTENT, ITEMS, MONSTERS, NPCS } from './data/floors';
 import { soundEngine } from './render/audio';
-import { CanvasRenderer } from './render/canvasRenderer';
-import { renderSpriteToDataURL } from './render/pixelSprites';
+import {
+  CanvasRenderer,
+  renderHeroAura,
+  renderRankSlashEffect,
+} from './render/canvasRenderer';
+import {
+  defaultSpriteAtlas,
+  renderSpriteToDataURL,
+} from './render/pixelSprites';
 import { HudController, type SpriteUrlProvider, type StatusTone } from './ui/hud';
 import { ModalManager } from './ui/modals';
 
@@ -36,10 +49,42 @@ function enrichEnding(result: EndingResult): EndingResult {
   };
 }
 
+function resolveBgmTrack(state: GameState): BgmTrack {
+  if (state.ending) return 'victory';
+  const theme = state.floors[state.floor]?.theme;
+  if (theme === 'act1' || theme === 'act2' || theme === 'act3') {
+    return theme;
+  }
+  if (state.floor <= 7) return 'act1';
+  if (state.floor <= 14) return 'act2';
+  return 'act3';
+}
+
+function dirDelta(dir: Direction): { dx: number; dy: number } {
+  switch (dir) {
+    case 'up':
+      return { dx: 0, dy: -1 };
+    case 'down':
+      return { dx: 0, dy: 1 };
+    case 'left':
+      return { dx: -1, dy: 0 };
+    case 'right':
+      return { dx: 1, dy: 0 };
+  }
+}
+
 function createSpriteProvider(): SpriteUrlProvider {
   return {
-    hero(dir: Direction = 'down', rank: HeroRank = 0): string {
-      return renderSpriteToDataURL(`hero_${dir}`, { gearTier: rank, size: 72 });
+    hero(
+      dir: Direction = 'down',
+      rank: HeroRank = 0,
+      heroClass: HeroClassId = DEFAULT_HERO_CLASS
+    ): string {
+      return renderSpriteToDataURL(`hero_${dir}`, {
+        gearTier: rank,
+        heroClass,
+        size: 72,
+      });
     },
     item(id: ItemId): string {
       return renderSpriteToDataURL(id, { size: 32 });
@@ -90,8 +135,8 @@ function bootstrap(): void {
     maxUndoSteps: 20,
   });
 
+  // Omit tileSize so CanvasRenderer uses its upgraded default tileSize = 96 (1056×1056 logical)
   const renderer = new CanvasRenderer(canvas, {
-    tileSize: 48,
     showDamageBadges: true,
     monsters: MONSTERS,
     getCombatPreview: (monsterId) => engine.getCombatPreview(monsterId),
@@ -120,8 +165,14 @@ function bootstrap(): void {
       canUndo: engine.canUndo(),
       showDamage: renderer.getShowDamageBadges(),
       muted: soundEngine.isMuted(),
+      bgmMuted: soundEngine.isBgmMuted(),
       holyWaterHeal: engine.getHolyWaterHealAmount(),
     });
+  };
+
+  const syncBgmForState = (state: GameState): void => {
+    if (modals.isBossCinemaOpen()) return;
+    soundEngine.playBgm(resolveBgmTrack(state));
   };
 
   const canActInDungeon = (): boolean => {
@@ -131,6 +182,45 @@ function bootstrap(): void {
   const performMove = (dir: Direction): boolean => {
     if (!canActInDungeon()) return false;
     lastMoveTime = performance.now();
+
+    // Intercept winnable Boss encounters to play the dramatic 3-phase Boss Clash Cinema
+    const state = engine.getState();
+    const { dx, dy } = dirDelta(dir);
+    const targetCell = engine.getCell(state.playerPos.x + dx, state.playerPos.y + dy);
+    if (targetCell?.monsterId) {
+      const monster = MONSTERS[targetCell.monsterId];
+      if (monster && monster.tags.includes('boss')) {
+        const preview = engine.getCombatPreview(monster.id);
+        if (preview.canWin) {
+          stopKeyboardHold();
+          hud.stopDpadRepeat();
+          hud.hideInspect();
+
+          const transcript = engine.getBossBattleTranscript(monster.id);
+          const heroClass = engine.getHeroClass();
+          const heroRank = engine.getHeroRank();
+          const heroLevel = computeHeroLevel(state.player);
+
+          soundEngine.playBgm('boss');
+          soundEngine.playBossIntro();
+
+          modals.openBossCinema({
+            floor: state.floor,
+            monster,
+            heroClass,
+            heroRank,
+            heroLevel,
+            transcript,
+            onComplete: () => {
+              engine.move(dir);
+              syncBgmForState(engine.getState());
+            },
+          });
+          return false;
+        }
+      }
+    }
+
     const res = engine.move(dir);
     // Stop auto-repeat if we bumped into a wall, locked door, fatal monster, or opened a modal
     if (!res.ok || modals.isAnyModalOpen()) {
@@ -141,7 +231,7 @@ function bootstrap(): void {
   };
 
   const toggleMonsterBook = (): void => {
-    if (modals.isTitleOpen()) return;
+    if (modals.isTitleOpen() || modals.isBossCinemaOpen()) return;
     if (modals.getActiveModal() === 'monster_book') {
       modals.requestClose();
       return;
@@ -160,7 +250,7 @@ function bootstrap(): void {
   };
 
   const toggleTeleporter = (): void => {
-    if (modals.isTitleOpen()) return;
+    if (modals.isTitleOpen() || modals.isBossCinemaOpen()) return;
     if (modals.getActiveModal() === 'teleporter') {
       modals.requestClose();
       return;
@@ -179,7 +269,7 @@ function bootstrap(): void {
   };
 
   const toggleSaveModal = (): void => {
-    if (modals.isTitleOpen()) return;
+    if (modals.isTitleOpen() || modals.isBossCinemaOpen()) return;
     if (modals.getActiveModal() === 'save') {
       modals.requestClose();
       return;
@@ -206,7 +296,7 @@ function bootstrap(): void {
   };
 
   const handleUndo = (): void => {
-    if (modals.isTitleOpen()) return;
+    if (modals.isTitleOpen() || modals.isBossCinemaOpen()) return;
     // Allow undo when no dialogue/shop/ending blocks, or close book/tp/save first
     const active = modals.getActiveModal();
     if (active === 'monster_book' || active === 'teleporter' || active === 'save') {
@@ -238,6 +328,23 @@ function bootstrap(): void {
     syncHud(engine.getState());
   };
 
+  const handleToggleBgm = (): void => {
+    const nowMuted = soundEngine.toggleBgmMute();
+    if (!nowMuted && !modals.isTitleOpen()) {
+      if (modals.isBossCinemaOpen()) {
+        soundEngine.playBgm('boss');
+      } else {
+        syncBgmForState(engine.getState());
+      }
+    }
+    soundEngine.playSelect();
+    syncHud(engine.getState());
+    hud.setStatusMessage(
+      nowMuted ? '已静音背景音乐 (BGM)' : '已开启复古背景音乐 (BGM)',
+      'info'
+    );
+  };
+
   hud = new HudController(sprites, ITEMS, {
     onMove: (dir) => {
       performMove(dir);
@@ -250,6 +357,7 @@ function bootstrap(): void {
     onOpenSave: toggleSaveModal,
     onToggleDamageOverlay: handleToggleDamageOverlay,
     onToggleSound: handleToggleSound,
+    onToggleBgm: handleToggleBgm,
   });
 
   modals = new ModalManager(sprites, {
@@ -257,23 +365,31 @@ function bootstrap(): void {
     getFloorMonsters: () => engine.getCurrentFloorMonsters(),
     getDialogue: (id) => GAME_CONTENT.dialogues[id],
     getShop: (id) => GAME_CONTENT.shops[id],
+    getEffectiveShopOption: (shopId, optionId) =>
+      engine.getEffectiveShopOption(shopId, optionId),
     getItems: () => ITEMS,
     getSaveSlots: () => engine.listSaveSlots(),
-    onStartNewGame: () => {
+    onStartNewGame: (heroClass: HeroClassId) => {
       stopKeyboardHold();
       hud.hideInspect();
-      engine.reset();
+      engine.startNewGame(heroClass);
       const s = engine.getState();
+      const cls = getHeroClassDef(heroClass);
+      syncBgmForState(s);
       hud.showFloorBanner(s.floor, s.floors[s.floor]?.title ?? '微光入口');
-      hud.setStatusMessage('踏入微光魔塔 1F，先与前方的守塔仙灵交谈吧！', 'info');
+      hud.setStatusMessage(
+        `【${cls.name}】踏入微光魔塔 1F，先与前方的守塔仙灵交谈吧！`,
+        'info'
+      );
     },
     onContinueGame: (slotId: SaveSlotId) => {
       stopKeyboardHold();
       hud.hideInspect();
       const res = engine.loadFromSlot(slotId);
       if (!res.ok) {
-        engine.reset();
+        engine.startNewGame(modals.getSelectedClass());
       }
+      syncBgmForState(engine.getState());
     },
     onTeleport: (floor: number) => {
       stopKeyboardHold();
@@ -298,15 +414,39 @@ function bootstrap(): void {
     },
     onLoadSlot: (slotId: SaveSlotId) => {
       const res = engine.loadFromSlot(slotId);
+      if (res.ok) {
+        syncBgmForState(engine.getState());
+      }
       return res.ok;
     },
     onPlaySelect: () => {
       soundEngine.playSelect();
     },
+    onPlayHit: (rank: HeroRank) => {
+      soundEngine.playHit(rank);
+    },
+    onPlayBossFinisher: () => {
+      soundEngine.playBossFinisher();
+    },
+    renderCinemaHeroAura: (ctx, rank, timeMs, cx, cy, tileSize, heroClass) => {
+      renderHeroAura(ctx, rank, timeMs, cx, cy, tileSize, heroClass);
+    },
+    renderCinemaSlash: (ctx, rank, progress, cx, cy, tileSize, angle, heroClass) => {
+      renderRankSlashEffect(ctx, rank, progress, cx, cy, tileSize, angle, heroClass);
+    },
+    getHeroSpriteCanvas: (dir, rank, heroClass, frame) => {
+      const f: 0 | 1 = frame % 2 === 0 ? 0 : 1;
+      return defaultSpriteAtlas.getCanvas(`hero_${dir}`, 'act1', f, rank, heroClass);
+    },
+    getMonsterSpriteCanvas: (id, frame) => {
+      const f: 0 | 1 = frame % 2 === 0 ? 0 : 1;
+      return defaultSpriteAtlas.getCanvas(id, 'act1', f);
+    },
   });
 
   // Subscribe to all GameEngine updates & events
   engine.subscribe((state: GameState, events: GameEvent[]) => {
+    renderer.setHeroClass(engine.getHeroClass());
     renderer.setHeroRank(engine.getHeroRank());
     renderer.setState(state);
     renderer.handleEvents(events, state);
@@ -352,7 +492,11 @@ function bootstrap(): void {
           break;
         case 'floor_change':
           hud.hideInspect();
-          hud.showFloorBanner(ev.toFloor, state.floors[ev.toFloor]?.title ?? `第 ${ev.toFloor} 层`);
+          syncBgmForState(state);
+          hud.showFloorBanner(
+            ev.toFloor,
+            state.floors[ev.toFloor]?.title ?? `第 ${ev.toFloor} 层`
+          );
           statusMsg = state.lastMessage;
           statusTone = 'info';
           break;
@@ -383,6 +527,7 @@ function bootstrap(): void {
           stopKeyboardHold();
           hud.stopDpadRepeat();
           hud.hideInspect();
+          soundEngine.playBgm('victory');
           modals.openEnding(enrichEnding(ev.result));
           statusMsg = state.lastMessage;
           statusTone = 'good';
@@ -390,6 +535,7 @@ function bootstrap(): void {
         case 'save_loaded':
         case 'undo': {
           hud.hideInspect();
+          syncBgmForState(state);
           if (state.ending) {
             modals.openEnding(enrichEnding(state.ending));
           } else if (state.activeDialogueId) {
@@ -429,7 +575,7 @@ function bootstrap(): void {
   });
 
   // =========================================================================
-  // Keyboard Controls (Arrows/WASD with 120ms throttle + Hotkeys)
+  // Keyboard Controls (Boss Cinema Skip, Title Class Cycling, Arrows/WASD + Hotkeys)
   // =========================================================================
   const ensureMoveLoop = (): void => {
     if (moveRepeatTimer !== null) return;
@@ -448,6 +594,29 @@ function bootstrap(): void {
   window.addEventListener('keydown', (ev: KeyboardEvent) => {
     const key = ev.key;
     const lower = key.toLowerCase();
+
+    // Highest priority: instant skip during Boss Cinema (Space / Enter / Escape)
+    if (modals.isBossCinemaOpen()) {
+      if (key === ' ' || key === 'Enter' || key === 'Escape') {
+        ev.preventDefault();
+        if (!ev.repeat) {
+          modals.skipBossCinema();
+        }
+      }
+      return;
+    }
+
+    // On Title Screen, allow Left/Right arrows to browse the 3 classes smoothly
+    if (modals.isTitleOpen()) {
+      if (!ev.repeat && (key === 'ArrowLeft' || lower === 'a')) {
+        ev.preventDefault();
+        modals.cycleSelectedClass(-1);
+      } else if (!ev.repeat && (key === 'ArrowRight' || lower === 'd')) {
+        ev.preventDefault();
+        modals.cycleSelectedClass(1);
+      }
+      return;
+    }
 
     // Ctrl+S / Cmd+S or Shift+S -> Save/Load modal (prevent browser Save dialog)
     if ((ev.ctrlKey || ev.metaKey) && lower === 's') {
@@ -481,9 +650,6 @@ function bootstrap(): void {
       }
       return;
     }
-
-    // Ignore other shortcuts while Title Overlay is visible
-    if (modals.isTitleOpen()) return;
 
     // Movement keys (Arrow keys / WASD) with smooth ~120ms hold-to-walk throttle
     const dir = keyToDirection(ev);
@@ -538,6 +704,10 @@ function bootstrap(): void {
       case 'v':
         ev.preventDefault();
         handleToggleDamageOverlay();
+        break;
+      case 'b':
+        ev.preventDefault();
+        handleToggleBgm();
         break;
       default:
         if (key === 'Backspace') {
@@ -645,6 +815,7 @@ function bootstrap(): void {
   // Initial Render & Title Screen Presentation
   // =========================================================================
   const initialState = engine.getState();
+  renderer.setHeroClass(engine.getHeroClass());
   renderer.setHeroRank(engine.getHeroRank());
   renderer.setState(initialState);
   renderer.start();
