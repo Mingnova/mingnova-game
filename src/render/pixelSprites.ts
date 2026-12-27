@@ -12,6 +12,8 @@
 
 import {
   DEFAULT_HERO_CLASS,
+  getEquipTier,
+  mapEquipTierToRank,
   type ActTheme,
   type BaseTileType,
   type Direction,
@@ -40,11 +42,14 @@ export type PixelGrid = readonly string[]; // 16x16 or 24x24 pixel matrix
 export type Palette = Record<string, string>;
 export type SpriteSize = 16 | 24;
 
+export type BiomeParticleStyle = 'ember' | 'spore' | 'snow' | 'spark' | 'stardust';
+
 export interface SpriteDefinition {
   frames: [PixelGrid, PixelGrid];
   palette: Palette;
   size?: SpriteSize;
   isBoss?: boolean;
+  isMiniBoss?: boolean;
 }
 
 export interface SpriteSpec {
@@ -67,6 +72,7 @@ export interface ActPaletteSet {
   torchLightColor: string;
   ambientTint: string;
   emberColor: string;
+  particleStyle: BiomeParticleStyle;
 }
 
 export const SPRITE_SIZE = 16;
@@ -77,28 +83,28 @@ function mirrorGrid(grid: PixelGrid): PixelGrid {
 }
 
 // ============================================================================
-// 1. THREE CURATED ACT DUNGEON PALETTES
+// 1. FIVE CURATED BIOME PALETTES (ACT 1..5: 1F-50F)
 // ============================================================================
 
 export const ACT_PALETTES: Record<ActTheme, ActPaletteSet> = {
-  // Act 1 (1F-7F 地牢石窟): cool damp slate-grey stone, mossy mortar, warm amber torchlight
+  // Act 1 (1F-10F 青苔石窟): damp slate-grey stone, mossy mortar crevices, warm amber torchlight
   act1: {
     floor: {
-      '.': '#262b33', // base slate flagstone
-      a: '#2c323b', // slightly raised stone face
-      b: '#20242c', // shaded flagstone edge
-      m: '#191d23', // deep mortar groove
-      h: '#38404b', // subtle corner bevel catchlight
-      g: '#334535', // damp dungeon moss hint
+      '.': '#262b33',
+      a: '#2c323b',
+      b: '#20242c',
+      m: '#191d23',
+      h: '#38404b',
+      g: '#3b573e',
     },
     wall: {
-      o: '#15181e', // deepest mortar / border
-      d: '#2c333d', // shaded stone lower face
-      m: '#3d4653', // main brick stone
-      l: '#515c6c', // sunlit/torchlit brick face
-      h: '#6c798c', // crisp top brick bevel highlight
-      g: '#425e43', // subtle damp moss fleck
-      t: '#5a6677', // cap stone tint
+      o: '#15181e',
+      d: '#2c333d',
+      m: '#3d4653',
+      l: '#515c6c',
+      h: '#6c798c',
+      g: '#486e49',
+      t: '#5a6677',
     },
     cracked: {
       o: '#15181e',
@@ -106,11 +112,11 @@ export const ACT_PALETTES: Record<ActTheme, ActPaletteSet> = {
       m: '#3d4653',
       l: '#515c6c',
       h: '#6c798c',
-      g: '#425e43',
+      g: '#486e49',
       t: '#5a6677',
-      c: '#111419', // hairline dark crack
-      e: '#8fa1b5', // crisp torchlit crack lip
-      s: '#ffe8a8', // fair subtle dust shimmer
+      c: '#111419',
+      e: '#8fa1b5',
+      s: '#ffe8a8',
     },
     sealed: {
       o: '#14171d',
@@ -118,10 +124,10 @@ export const ACT_PALETTES: Record<ActTheme, ActPaletteSet> = {
       m: '#3a4250',
       l: '#535e70',
       h: '#748296',
-      r: '#e5a43b', // carved rune glow (signals Pickaxe)
-      R: '#fff0a6', // bright rune core
-      c: '#101217', // deep fracture
-      i: '#697480', // iron corner bracket
+      r: '#e5a43b',
+      R: '#fff0a6',
+      c: '#101217',
+      i: '#697480',
     },
     torch: {
       o: '#15181e',
@@ -129,13 +135,13 @@ export const ACT_PALETTES: Record<ActTheme, ActPaletteSet> = {
       m: '#3d4653',
       l: '#515c6c',
       h: '#6c798c',
-      g: '#425e43',
-      i: '#2a2a30', // wrought iron sconce
-      I: '#5b5e69', // iron specular
-      w: '#6e4527', // wooden torch handle
-      f: '#e3551e', // flame outer amber-red
-      F: '#ffab2e', // flame mid gold
-      W: '#fff7c2', // flame white-hot core
+      g: '#486e49',
+      i: '#2a2a30',
+      I: '#5b5e69',
+      w: '#6e4527',
+      f: '#e3551e',
+      F: '#ffab2e',
+      W: '#fff7c2',
     },
     lava: {
       o: '#2e1010',
@@ -148,150 +154,297 @@ export const ACT_PALETTES: Record<ActTheme, ActPaletteSet> = {
     voidBg: '#101216',
     voidDot: '#181c23',
     torchLightColor: 'rgba(255, 178, 76, 0.24)',
-    ambientTint: 'rgba(18, 22, 30, 0.16)',
+    ambientTint: 'rgba(18, 22, 30, 0.15)',
     emberColor: '#ffbe55',
+    particleStyle: 'ember',
   },
 
-  // Act 2 (8F-14F 诅咒回廊): weathered dark basalt/indigo-charcoal bricks, ghostly cyan-teal braziers
+  // Act 2 (11F-20F 翡翠古墓): weathered bronze-moss crypt stone, eerie emerald-jade crystal torches & spores
   act2: {
     floor: {
-      '.': '#1e222b', // weathered basalt
-      a: '#252a36', // polished center
-      b: '#181b23', // worn recess
-      m: '#12151c', // mortar seam
-      h: '#333b4a', // cool bevel glint
-      g: '#293e46', // faint teal-slate patina
+      '.': '#1b2420',
+      a: '#222e28',
+      b: '#151d1a',
+      m: '#0f1613',
+      h: '#31453b',
+      g: '#2e6b4e',
     },
     wall: {
-      o: '#101218',
-      d: '#232836',
-      m: '#32394a',
-      l: '#454f64',
-      h: '#5f6c85',
-      g: '#385866', // oxidized iron-teal patina
-      t: '#4d5870',
+      o: '#0d1411',
+      d: '#213029',
+      m: '#30453b',
+      l: '#446153',
+      h: '#5f8572',
+      g: '#2ea873',
+      t: '#6b6340',
     },
     cracked: {
-      o: '#101218',
-      d: '#232836',
-      m: '#32394a',
-      l: '#454f64',
-      h: '#5f6c85',
-      g: '#385866',
-      t: '#4d5870',
-      c: '#0b0d12',
-      e: '#7ea4b8',
-      s: '#a6fff4', // spectral cyan shimmer dust
+      o: '#0d1411',
+      d: '#213029',
+      m: '#30453b',
+      l: '#446153',
+      h: '#5f8572',
+      g: '#2ea873',
+      t: '#6b6340',
+      c: '#080d0b',
+      e: '#72b898',
+      s: '#8cffc7',
     },
     sealed: {
-      o: '#0e1117',
-      d: '#212633',
-      m: '#303747',
-      l: '#485269',
-      h: '#667491',
-      r: '#38c7c2', // ghostly teal runic crack
-      R: '#c4fffb',
-      c: '#090b10',
-      i: '#5c6a7d',
+      o: '#0b120f',
+      d: '#1e2c25',
+      m: '#2d4036',
+      l: '#435e50',
+      h: '#628573',
+      r: '#34d399',
+      R: '#d1fae5',
+      c: '#080c0a',
+      i: '#786e46',
     },
     torch: {
-      o: '#101218',
-      d: '#232836',
-      m: '#32394a',
-      l: '#454f64',
-      h: '#5f6c85',
-      g: '#385866',
-      i: '#1d222b',
-      I: '#526075',
-      w: '#3c4554',
-      f: '#14868f', // spectral teal flame outer
-      F: '#47e0d3', // cyan mid glow
-      W: '#dcfffc', // pale ice-cyan core
+      o: '#0d1411',
+      d: '#213029',
+      m: '#30453b',
+      l: '#446153',
+      h: '#5f8572',
+      g: '#2ea873',
+      i: '#242921',
+      I: '#8c7d48',
+      w: '#3d4f3c',
+      f: '#109c64',
+      F: '#38f09c',
+      W: '#d6ffea',
     },
     lava: {
-      o: '#210c14',
-      d: '#4d1423',
-      m: '#851e34',
-      l: '#c9384a',
-      h: '#f27979',
-      W: '#ffd1d1',
+      o: '#0d2619',
+      d: '#174f32',
+      m: '#248752',
+      l: '#3ecc78',
+      h: '#94ffb8',
+      W: '#e0ffeb',
     },
-    voidBg: '#0c0e14',
-    voidDot: '#151924',
-    torchLightColor: 'rgba(84, 224, 214, 0.21)',
-    ambientTint: 'rgba(14, 19, 30, 0.18)',
-    emberColor: '#66f0e5',
+    voidBg: '#0a100d',
+    voidDot: '#14211b',
+    torchLightColor: 'rgba(62, 235, 152, 0.22)',
+    ambientTint: 'rgba(10, 24, 18, 0.16)',
+    emberColor: '#5cf5a2',
+    particleStyle: 'spore',
   },
 
-  // Act 3 (15F-21F 黑曜圣殿): volcanic obsidian tiles, burnished antique gold trim, molten ember cracks
+  // Act 3 (21F-30F 寒霜冰宫): crisp frost-white & glacier-blue ice bricks, icy sconces & falling snow
   act3: {
     floor: {
-      '.': '#1d191b', // volcanic obsidian slab
-      a: '#252022', // buffed face
-      b: '#171315', // dark shadow edge
-      m: '#100d0f', // obsidian groove
-      h: '#3b3235', // volcanic edge sheen
-      g: '#6e5425', // subtle antique gold corner inlay
+      '.': '#1d2b3b',
+      a: '#25384d',
+      b: '#162230',
+      m: '#101924',
+      h: '#416080',
+      g: '#68a4cf',
     },
     wall: {
-      o: '#0e0b0d',
-      d: '#241e21',
-      m: '#342b2f',
-      l: '#4a3d43',
-      h: '#63535a',
-      g: '#b88933', // burnished antique gold trim
-      t: '#876222', // shaded gold filigree
+      o: '#0e1724',
+      d: '#28405c',
+      m: '#3c5f85',
+      l: '#5887b5',
+      h: '#8cc2eb',
+      g: '#b8e4ff',
+      t: '#6ea2cf',
     },
     cracked: {
-      o: '#0e0b0d',
-      d: '#241e21',
-      m: '#342b2f',
-      l: '#4a3d43',
-      h: '#63535a',
-      g: '#b88933',
-      t: '#876222',
-      c: '#0a0708',
-      e: '#d99643',
-      s: '#ffdf8c', // warm ember-gold dust shimmer
+      o: '#0e1724',
+      d: '#28405c',
+      m: '#3c5f85',
+      l: '#5887b5',
+      h: '#8cc2eb',
+      g: '#b8e4ff',
+      t: '#6ea2cf',
+      c: '#0a111c',
+      e: '#b3e5ff',
+      s: '#ffffff',
     },
     sealed: {
-      o: '#0d0a0b',
-      d: '#221c1f',
-      m: '#33292e',
-      l: '#4d3e45',
-      h: '#6e5962',
-      r: '#e85b2c', // molten crimson-amber rune fracture
-      R: '#ffe285',
-      c: '#080607',
-      i: '#a87d2d',
+      o: '#0d1521',
+      d: '#243a54',
+      m: '#37587d',
+      l: '#527fad',
+      h: '#82bae3',
+      r: '#5ce1ff',
+      R: '#e8fcff',
+      c: '#080e17',
+      i: '#8db4d4',
     },
     torch: {
-      o: '#0e0b0d',
-      d: '#241e21',
-      m: '#342b2f',
-      l: '#4a3d43',
-      h: '#63535a',
-      g: '#b88933',
-      i: '#291e1a',
-      I: '#ba8c34',
-      w: '#59331e',
-      f: '#d93218', // blazing crimson-ember outer
-      F: '#ff9624', // sanctuary amber mid
-      W: '#fff4b0', // bright golden core
+      o: '#0e1724',
+      d: '#28405c',
+      m: '#3c5f85',
+      l: '#5887b5',
+      h: '#8cc2eb',
+      g: '#b8e4ff',
+      i: '#223347',
+      I: '#8db9db',
+      w: '#3c5b78',
+      f: '#2299d9',
+      F: '#66e3ff',
+      W: '#f0fcff',
+    },
+    lava: {
+      o: '#0c1f38',
+      d: '#184475',
+      m: '#2877ba',
+      l: '#55b8f2',
+      h: '#b3ecff',
+      W: '#f2fdff',
+    },
+    voidBg: '#0b121c',
+    voidDot: '#172638',
+    torchLightColor: 'rgba(110, 220, 255, 0.24)',
+    ambientTint: 'rgba(12, 24, 42, 0.14)',
+    emberColor: '#d9f4ff',
+    particleStyle: 'snow',
+  },
+
+  // Act 4 (31F-40F 熔岩炼狱): charred volcanic basalt, molten orange-red lava fissures & ember braziers
+  act4: {
+    floor: {
+      '.': '#211819',
+      a: '#2b1f20',
+      b: '#191213',
+      m: '#120c0d',
+      h: '#453130',
+      g: '#9e3819',
+    },
+    wall: {
+      o: '#100a0a',
+      d: '#2b1d1c',
+      m: '#402a28',
+      l: '#593934',
+      h: '#784c42',
+      g: '#e3551e',
+      t: '#963b22',
+    },
+    cracked: {
+      o: '#100a0a',
+      d: '#2b1d1c',
+      m: '#402a28',
+      l: '#593934',
+      h: '#784c42',
+      g: '#e3551e',
+      t: '#963b22',
+      c: '#0a0606',
+      e: '#ff8a3d',
+      s: '#ffe48f',
+    },
+    sealed: {
+      o: '#0f0808',
+      d: '#291a19',
+      m: '#3d2624',
+      l: '#593732',
+      h: '#7a4b41',
+      r: '#ff6024',
+      R: '#ffea94',
+      c: '#080404',
+      i: '#a86432',
+    },
+    torch: {
+      o: '#100a0a',
+      d: '#2b1d1c',
+      m: '#402a28',
+      l: '#593934',
+      h: '#784c42',
+      g: '#e3551e',
+      i: '#261816',
+      I: '#9e5332',
+      w: '#592919',
+      f: '#e02814',
+      F: '#ff8c1a',
+      W: '#fff4ad',
     },
     lava: {
       o: '#330c09',
-      d: '#821c12',
-      m: '#d14313',
+      d: '#8a1c10',
+      m: '#d94512',
       l: '#ff911e',
-      h: '#ffdf5c',
-      W: '#fff8c7',
+      h: '#ffe15c',
+      W: '#fff9cc',
     },
-    voidBg: '#0b090a',
-    voidDot: '#171214',
-    torchLightColor: 'rgba(255, 138, 56, 0.25)',
-    ambientTint: 'rgba(26, 14, 14, 0.15)',
-    emberColor: '#ff9040',
+    voidBg: '#0d0808',
+    voidDot: '#1c1110',
+    torchLightColor: 'rgba(255, 118, 42, 0.27)',
+    ambientTint: 'rgba(30, 12, 10, 0.16)',
+    emberColor: '#ff7b29',
+    particleStyle: 'spark',
+  },
+
+  // Act 5 (41F-50F 星渊圣殿): celestial obsidian marble, burnished imperial gold filigree & radiant stardust
+  act5: {
+    floor: {
+      '.': '#181424',
+      a: '#201b30',
+      b: '#13101d',
+      m: '#0c0a14',
+      h: '#382f52',
+      g: '#8f722e',
+    },
+    wall: {
+      o: '#0b0912',
+      d: '#211c33',
+      m: '#31294a',
+      l: '#463b69',
+      h: '#63548f',
+      g: '#d9ab38',
+      t: '#997426',
+    },
+    cracked: {
+      o: '#0b0912',
+      d: '#211c33',
+      m: '#31294a',
+      l: '#463b69',
+      h: '#63548f',
+      g: '#d9ab38',
+      t: '#997426',
+      c: '#07050c',
+      e: '#e8c468',
+      s: '#fff5b8',
+    },
+    sealed: {
+      o: '#0a0810',
+      d: '#1e192e',
+      m: '#2e2645',
+      l: '#453966',
+      h: '#665694',
+      r: '#f5c449',
+      R: '#fff9d1',
+      c: '#06040a',
+      i: '#c79832',
+    },
+    torch: {
+      o: '#0b0912',
+      d: '#211c33',
+      m: '#31294a',
+      l: '#463b69',
+      h: '#63548f',
+      g: '#d9ab38',
+      i: '#241e30',
+      I: '#d9ab38',
+      w: '#4a3869',
+      f: '#b37dff',
+      F: '#f5c84c',
+      W: '#fffce0',
+    },
+    lava: {
+      o: '#160b29',
+      d: '#381966',
+      m: '#6b32b8',
+      l: '#a76eff',
+      h: '#ffe185',
+      W: '#fffbe0',
+    },
+    voidBg: '#09070f',
+    voidDot: '#181326',
+    torchLightColor: 'rgba(248, 206, 102, 0.25)',
+    ambientTint: 'rgba(18, 12, 32, 0.16)',
+    emberColor: '#ffe078',
+    particleStyle: 'stardust',
   },
 };
 
@@ -683,8 +836,251 @@ const STAIRS_PALETTE: Palette = {
   W: '#fff4c2',
 };
 
+// Heavy iron portcullis gate linked to pressure plates
+const DOOR_GATE_F0: PixelGrid = [
+  'oooooooooooooooo',
+  'oSSSSSSSSSSSSSSo',
+  'oShhIhhIhhIhhISo',
+  'oSdoIdoIdoIdoISo',
+  'oSdoIhhIhhIdoISo',
+  'oSdoIdoEEdoIdISo',
+  'oSdoIdEWWEdIdISo',
+  'oSdoIdEWWEdIdISo',
+  'oSdoIdoEEdoIdISo',
+  'oSdoIhhIhhIdoISo',
+  'oSdoIdoIdoIdoISo',
+  'oSdoIdoIdoIdoISo',
+  'oShhIhhIhhIhhISo',
+  'oSddddddddddddSo',
+  'oSSSSSSSSSSSSSSo',
+  'oooooooooooooooo',
+];
+
+const DOOR_GATE_F1: PixelGrid = [
+  'oooooooooooooooo',
+  'oSSSSSSSSSSSSSSo',
+  'oShhIhhIhhIhhISo',
+  'oSdoIdoIdoIdoISo',
+  'oSdoIhhIhhIdoISo',
+  'oSdoIdoWWdoIdISo',
+  'oSdoIdWEEWdIdISo',
+  'oSdoIdWEEWdIdISo',
+  'oSdoIdoWWdoIdISo',
+  'oSdoIhhIhhIdoISo',
+  'oSdoIdoIdoIdoISo',
+  'oSdoIdoIdoIdoISo',
+  'oShhIhhIhhIhhISo',
+  'oSddddddddddddSo',
+  'oSSSSSSSSSSSSSSo',
+  'oooooooooooooooo',
+];
+
+const DOOR_GATE_PALETTE: Palette = {
+  o: '#0e1116',
+  S: '#4e5968',
+  h: '#8b99ab',
+  I: '#6b7a8c',
+  d: '#1b2028',
+  E: '#34d399',
+  W: '#d1fae5',
+};
+
+// Raised glowing pressure plate set into dungeon tile
+const PLATE_F0: PixelGrid = [
+  'dddddddddddddddd',
+  'dmmmoooooooommmd',
+  'dmmoGGGGGGGGommd',
+  'dmoGhSSSSSShGomd',
+  'doGhSmmmmmmShGod',
+  'doGSmGGEEGGmSGod',
+  'doGSmGEEEEGmSGod',
+  'doGSmEEWWEEmSGod',
+  'doGSmEEWWEEmSGod',
+  'doGSmGEEEEGmSGod',
+  'doGSmGGEEGGmSGod',
+  'doGbSmmmmmmSbGod',
+  'dmoGbSSSSSSbGomd',
+  'dmmoGGGGGGGGommd',
+  'dmmmoooooooommmd',
+  'dddddddddddddddd',
+];
+
+const PLATE_F1: PixelGrid = [
+  'dddddddddddddddd',
+  'dmmmoooooooommmd',
+  'dmmoGGGGGGGGommd',
+  'dmoGhSSSSSShGomd',
+  'doGhSmmmmmmShGod',
+  'doGSmGGWWGGmSGod',
+  'doGSmGEWWEGmSGod',
+  'doGSmEWWWWEEmGod',
+  'doGSmEWWWWEEmGod',
+  'doGSmGEWWEGmSGod',
+  'doGSmGGWWGGmSGod',
+  'doGbSmmmmmmSbGod',
+  'dmoGbSSSSSSbGomd',
+  'dmmoGGGGGGGGommd',
+  'dmmmoooooooommmd',
+  'dddddddddddddddd',
+];
+
+const PLATE_PALETTE: Palette = {
+  o: '#12151a',
+  d: '#1e232b',
+  m: '#2c3340',
+  b: '#3b4454',
+  S: '#58657a',
+  h: '#8596b0',
+  G: '#e6b847',
+  E: '#34d399',
+  W: '#d1fae5',
+};
+
+// Depressed activated pressure plate (emerald lit flush with floor)
+const PLATE_ACTIVE_F0: PixelGrid = [
+  'dddddddddddddddd',
+  'dmmmoooooooommmd',
+  'dmmoEEEEEEEEommd',
+  'dmoEddddddddEomd',
+  'doEdmGGGGGGmdEod',
+  'doEdGmmmmmmGdEod',
+  'doEdGmEEEEmdGEod',
+  'doEdGmEWWEmGdEod',
+  'doEdGmEWWEmGdEod',
+  'doEdGmEEEEmdGEod',
+  'doEdGmmmmmmGdEod',
+  'doEdmGGGGGGmdEod',
+  'dmoEddddddddEomd',
+  'dmmoEEEEEEEEommd',
+  'dmmmoooooooommmd',
+  'dddddddddddddddd',
+];
+
+const PLATE_ACTIVE_F1: PixelGrid = [
+  'dddddddddddddddd',
+  'dmmmoooooooommmd',
+  'dmmoEEWWWWEEommd',
+  'dmoEddddddddEomd',
+  'doEdmGGGGGGmdEod',
+  'doEdGmmmmmmGdEod',
+  'doEdGmEWWEmGdEod',
+  'doEdGmWWWWmGdEod',
+  'doEdGmWWWWmGdEod',
+  'doEdGmEWWEmGdEod',
+  'doEdGmmmmmmGdEod',
+  'doEdmGGGGGGmdEod',
+  'dmoEddddddddEomd',
+  'dmmoEEWWWWEEommd',
+  'dmmmoooooooommmd',
+  'dddddddddddddddd',
+];
+
+const PLATE_ACTIVE_PALETTE: Palette = {
+  o: '#0c1412',
+  d: '#182421',
+  m: '#233630',
+  G: '#d9b54a',
+  E: '#22c58b',
+  W: '#b8ffdf',
+};
+
+// Jagged sparkling glacier-blue ice-spike hazard floor
+const TERRAIN_FROST_F0: PixelGrid = [
+  'bbbbmmbbmbbbmmbb',
+  'bmbbWbbbbbWbbbbb',
+  'bbmCWbbbbCWbbbmb',
+  'bbCLLmbbCLLmbbbm',
+  'bCLLDmbCLLDmbWbb',
+  'mLLDDmmLLDDmCWbb',
+  'bbmmmbbbmmmCLLmb',
+  'bbbWbbbbbbCLLDmm',
+  'bbCWmbbWbbLLDDmb',
+  'bCLLmbCWmbbmmbbb',
+  'mLLDDmCLLmbbWbbb',
+  'bbmmmCLLDmbCWmbb',
+  'bbbbmLLDDmCLLmbb',
+  'bWbbbbmmmCLLDmbm',
+  'CWmbbbbbmLLDDmbb',
+  'bbmmbbbbbbmmmbbb',
+];
+
+const TERRAIN_FROST_F1: PixelGrid = [
+  'bbbbmmbbmbbbmmbb',
+  'bmbbCbbbbbWbbbbb',
+  'bbmWCbbbbCWbbbmb',
+  'bbCLLmbbWLLmbbbm',
+  'bCLLDmbCLLDmbCbb',
+  'mLLDDmmLLDDmWCbb',
+  'bbmmmbbbmmmCLLmb',
+  'bbbCbbbbbbWLLDmm',
+  'bbWCmbbWbbLLDDmb',
+  'bCLLmbCWmbbmmbbb',
+  'mLLDDmCLLmbbCbbb',
+  'bbmmmCLLDmbWCmbb',
+  'bbbbmLLDDmCLLmbb',
+  'bCbbbbmmmWLLDmbm',
+  'WCmbbbbbmLLDDmbb',
+  'bbmmbbbbbbmmmbbb',
+];
+
+const TERRAIN_FROST_PALETTE: Palette = {
+  b: '#142336',
+  m: '#1d3652',
+  D: '#2a5a87',
+  L: '#59b6f0',
+  C: '#9ee6ff',
+  W: '#ffffff',
+};
+
+// Bubbling molten magma crust hazard floor (stepping stones over fiery fissures)
+const TERRAIN_LAVA_F0: PixelGrid = [
+  'FFddddmFFddddmFF',
+  'FdddddFFddddddFF',
+  'ddmmddFWHddmmddF',
+  'ddmmddFFHddmmddF',
+  'ddddddmFFddddddm',
+  'mFFmmFFWWFFmmFFm',
+  'FWHFFddmmddFFHWF',
+  'FFmddddmmddddmFF',
+  'mFddmmddddmmddFm',
+  'FFddmmddddmmddFF',
+  'FWHFddddddmFFHWF',
+  'mFFmmFFWWFFmmFFm',
+  'ddddddmFFddddddm',
+  'ddmmddFFHddmmddF',
+  'FdddddFWHdddddFF',
+  'FFddddmFFddddmFF',
+];
+
+const TERRAIN_LAVA_F1: PixelGrid = [
+  'FFddddmFFddddmFF',
+  'FdddddFWHdddddFF',
+  'ddmmddFFHddmmddF',
+  'ddmmddmFFddmmddF',
+  'ddddddFFWddddddm',
+  'mFFmmFFHHFFmmFFm',
+  'FFHFFddmmddFFHFF',
+  'FWmddddmmddddmWF',
+  'mFddmmddddmmddFm',
+  'FFddmmddddmmddFF',
+  'FFHFddddddmFFHFF',
+  'mFFmmFFHHFFmmFFm',
+  'ddddddFFWddddddm',
+  'ddmmddmFFddmmddF',
+  'FdddddFFHdddddFF',
+  'FFddddmFFddddmFF',
+];
+
+const TERRAIN_LAVA_PALETTE: Palette = {
+  d: '#241a1c',
+  m: '#3a292b',
+  F: '#d93818',
+  H: '#ff8a1f',
+  W: '#fff08c',
+};
+
 // ============================================================================
-// 3. ITEM SPRITES (ALL 23 CANONICAL ItemId)
+// 3. ITEM SPRITES (ALL 31 CANONICAL ItemId)
 // ============================================================================
 
 const KEY_F0: PixelGrid = [
@@ -1203,6 +1599,162 @@ const SILVER_CROSS_F1: PixelGrid = [
   '................',
 ];
 
+// Shadow Bomb (dark iron orb with crackling lit fuse)
+const BOMB_F0: PixelGrid = [
+  '...........W.F..',
+  '..........FWF...',
+  '.........ooF....',
+  '........oGo.....',
+  '......ooGGoo....',
+  '.....oDDDDDDo...',
+  '....oDDHHHDDDo..',
+  '...oDDHWWDDDDDo.',
+  '...oDDHWDDDDDDo.',
+  '...oDDDDDPPPDDo.',
+  '...oDDDDDPPPDDo.',
+  '....oDDDDDDDDo..',
+  '.....oDDDDDDo...',
+  '......oooooo....',
+  '................',
+  '................',
+];
+
+const BOMB_F1: PixelGrid = [
+  '..........F.W...',
+  '...........WFW..',
+  '.........ooW....',
+  '........oGo.....',
+  '......ooGGoo....',
+  '.....oDDDDDDo...',
+  '....oDDHHHDDDo..',
+  '...oDDHWWDDDDDo.',
+  '...oDDHWDDDDDDo.',
+  '...oDDDDDWWWDDo.',
+  '...oDDDDDPPPDDo.',
+  '....oDDDDDDDDo..',
+  '.....oDDDDDDo...',
+  '......oooooo....',
+  '................',
+  '................',
+];
+
+// Symmetric Warp Feather (iridescent mirror-feather with starlight motes)
+const WARP_FEATHER_F0: PixelGrid = [
+  '..W.........oo..',
+  '...........oWWo.',
+  '..........oWCCo.',
+  '.........oWCCVo.',
+  '........oWCWCVo.',
+  '.......oWCCWVo..',
+  '......oVCCWCVo..',
+  '.....oVVCCWVo.W.',
+  '....oVVCCWVo....',
+  '....oVVCWVo.....',
+  '...oVGoWVo......',
+  '...oGGoGo.......',
+  '..oGo..o........',
+  '..oo......W.....',
+  '................',
+  '................',
+];
+
+const WARP_FEATHER_F1: PixelGrid = [
+  '.....W......oo..',
+  '...........oCCo.',
+  '..........oCWWo.',
+  '.........oCVCCo.',
+  '........oVCWWCo.',
+  '.......oVCCWVo..',
+  '......oWCCWCVo..',
+  '.....oVVCCWVo...',
+  '..W.oVVCCWVo..W.',
+  '....oVVCWVo.....',
+  '...oVGoWVo......',
+  '...oGGoGo.......',
+  '..oGo..o........',
+  '..oo............',
+  '.......W........',
+  '................',
+];
+
+// Frost Charm (ornate crystalline snowflake amulet)
+const CHARM_FROST_F0: PixelGrid = [
+  '......oooo......',
+  '.....oSSSSo.....',
+  '....oSo..oSo....',
+  '....oSo..oSo....',
+  '.....ooSSoo.....',
+  '...oooCSSCooo...',
+  '..oCCWCCCCWCCo..',
+  '..oCWCCWWCCWCo..',
+  '.oCCWWWWWWWWCCo.',
+  '..oCWCCWWCCWCo..',
+  '..oCCWCCCCWCCo..',
+  '...oooCSSCooo...',
+  '.....oCWWCo.....',
+  '......oooo......',
+  '..W..........W..',
+  '................',
+];
+
+const CHARM_FROST_F1: PixelGrid = [
+  '...W..oooo..W...',
+  '.....oSSSSo.....',
+  '....oSo..oSo....',
+  '....oSo..oSo....',
+  '.....ooSSoo.....',
+  '...oooWSSWooo...',
+  '..oCWWCCCCWWCo..',
+  '..oCWCCWWCCWCo..',
+  '.oCWWWWWWWWWWCo.',
+  '..oCWCCWWCCWCo..',
+  '..oCWWCCCCWWCo..',
+  '...oooWSSWooo...',
+  '.....oCWWCo.....',
+  '......oooo......',
+  '.......W........',
+  '................',
+];
+
+// Flame Charm (blazing ruby-gold phoenix fire amulet)
+const CHARM_FLAME_F0: PixelGrid = [
+  '......oooo......',
+  '.....oGGGGo.....',
+  '....oGo..oGo....',
+  '....oGo..oGo....',
+  '.....ooGGoo.....',
+  '....ooGRRGoo....',
+  '...oGRRFFRRGo...',
+  '..oGRRFFWFRRGo..',
+  '..oGRFFWWFFRGo..',
+  '..oGRFFWWFFRGo..',
+  '...oGRFFFFRGo...',
+  '....oGGRRGGo....',
+  '.....oGGGGo.....',
+  '......oooo......',
+  '..F..........F..',
+  '................',
+];
+
+const CHARM_FLAME_F1: PixelGrid = [
+  '...F..oooo..F...',
+  '.....oGGGGo.....',
+  '....oGo..oGo....',
+  '....oGo..oGo....',
+  '.....ooGGoo.....',
+  '....ooGFFGoo....',
+  '...oGRFFWFRGo...',
+  '..oGRFFWWFFRGo..',
+  '..oGRFWWWWFRGo..',
+  '..oGRFFWWFFRGo..',
+  '...oGRFFFFRGo...',
+  '....oGGRRGGo....',
+  '.....oGGGGo.....',
+  '......oooo......',
+  '.......W........',
+  '................',
+];
+
 export const ITEM_SPRITES: Record<ItemId, SpriteDefinition> = {
   key_yellow: {
     frames: [KEY_F0, KEY_F1],
@@ -1282,6 +1834,7 @@ export const ITEM_SPRITES: Record<ItemId, SpriteDefinition> = {
       D: '#0f3c85',
     },
   },
+  // 7-Tier Sword Line: Iron -> Steel -> Silver -> Frost -> Molten -> Holy -> Ember
   sword_iron: {
     frames: [SWORD_IRON_GRID, SWORD_IRON_GRID],
     palette: {
@@ -1293,28 +1846,51 @@ export const ITEM_SPRITES: Record<ItemId, SpriteDefinition> = {
       G: '#b88b4a',
     },
   },
-  sword_silver: {
+  sword_steel: {
     frames: [SWORD_SILVER_GRID, SWORD_SILVER_GRID],
+    palette: {
+      o: '#121720',
+      W: '#eef4fa',
+      B: '#9db4cc',
+      M: '#5d748f',
+      G: '#c9a252',
+      H: '#5e4530',
+      P: '#34d399',
+    },
+  },
+  sword_silver: {
+    frames: [SWORD_KNIGHT_GRID, SWORD_KNIGHT_GRID],
     palette: {
       o: '#111621',
       W: '#ffffff',
-      B: '#cde2f5',
-      M: '#809cb8',
-      G: '#d4b46a',
-      H: '#4b6587',
-      P: '#54b4ff',
+      B: '#cde6fa',
+      M: '#759ec4',
+      G: '#e6c366',
+      H: '#3a5880',
+      P: '#54c4ff',
     },
   },
-  sword_knight: {
-    frames: [SWORD_KNIGHT_GRID, SWORD_KNIGHT_GRID],
+  sword_frost: {
+    frames: [SWORD_HOLY_GRID, SWORD_HOLY_GRID],
     palette: {
-      o: '#14131c',
-      W: '#f0f7ff',
-      B: '#99c4f0',
-      M: '#4f7bb0',
-      G: '#edc24c',
-      H: '#8a2b34',
-      P: '#3b82f6',
+      o: '#0c1829',
+      W: '#f0fdff',
+      C: '#66e0ff',
+      M: '#2885c7',
+      G: '#a8dfff',
+      H: '#4a7eb0',
+    },
+  },
+  sword_molten: {
+    frames: [SWORD_EMBER_GRID, SWORD_EMBER_GRID],
+    palette: {
+      o: '#1a0a08',
+      W: '#ffea94',
+      F: '#ff701f',
+      R: '#c92a18',
+      M: '#472624',
+      G: '#d97a2b',
+      H: '#3d1c19',
     },
   },
   sword_holy: {
@@ -1322,24 +1898,25 @@ export const ITEM_SPRITES: Record<ItemId, SpriteDefinition> = {
     palette: {
       o: '#17140d',
       W: '#ffffff',
-      C: '#b8f5ff',
-      M: '#68c2e0',
+      C: '#fff2b0',
+      M: '#e8b948',
       G: '#ffda66',
-      H: '#d99e26',
+      H: '#b87d1a',
     },
   },
   sword_ember: {
     frames: [SWORD_EMBER_GRID, SWORD_EMBER_GRID],
     palette: {
-      o: '#1a0b09',
-      W: '#fff4b8',
-      F: '#ff962e',
+      o: '#160910',
+      W: '#fff8cf',
+      F: '#ff9d2e',
       R: '#e63724',
-      M: '#8f1914',
-      G: '#f0bc42',
-      H: '#5c1816',
+      M: '#7d1736',
+      G: '#f5c84c',
+      H: '#591626',
     },
   },
+  // 7-Tier Shield Line: Iron -> Steel -> Silver -> Frost -> Molten -> Holy -> Ember
   shield_iron: {
     frames: [SHIELD_IRON_GRID, SHIELD_IRON_GRID],
     palette: {
@@ -1350,25 +1927,46 @@ export const ITEM_SPRITES: Record<ItemId, SpriteDefinition> = {
       D: '#47301e',
     },
   },
-  shield_silver: {
+  shield_steel: {
     frames: [SHIELD_SILVER_GRID, SHIELD_SILVER_GRID],
     palette: {
       o: '#121620',
-      R: '#d8e5f2',
-      H: '#ffffff',
-      M: '#899eb5',
-      E: '#4a7099',
-      D: '#556880',
+      R: '#9db0c7',
+      H: '#e6eff7',
+      M: '#5c6e85',
+      E: '#34d399',
+      D: '#384659',
     },
   },
-  shield_knight: {
+  shield_silver: {
     frames: [SHIELD_KNIGHT_GRID, SHIELD_KNIGHT_GRID],
     palette: {
       o: '#12141f',
-      G: '#ebb944',
-      H: '#6cb2f5',
-      M: '#2d63ad',
-      D: '#1a3c70',
+      G: '#e6c366',
+      H: '#99d2ff',
+      M: '#3b74bd',
+      D: '#1d447d',
+    },
+  },
+  shield_frost: {
+    frames: [SHIELD_HOLY_GRID, SHIELD_HOLY_GRID],
+    palette: {
+      o: '#0c1829',
+      G: '#a8e3ff',
+      W: '#edfaff',
+      C: '#38b6ff',
+      D: '#2a6299',
+    },
+  },
+  shield_molten: {
+    frames: [SHIELD_EMBER_GRID, SHIELD_EMBER_GRID],
+    palette: {
+      o: '#1a0a08',
+      G: '#cf7429',
+      D: '#2e2224',
+      F: '#ff6e1f',
+      W: '#ffe285',
+      R: '#b82518',
     },
   },
   shield_holy: {
@@ -1376,20 +1974,20 @@ export const ITEM_SPRITES: Record<ItemId, SpriteDefinition> = {
     palette: {
       o: '#1a150b',
       G: '#f5cc53',
-      W: '#f5f9ff',
-      C: '#5ee0ff',
-      D: '#b5c7db',
+      W: '#fffdf2',
+      C: '#6ee7ff',
+      D: '#c7b585',
     },
   },
   shield_ember: {
     frames: [SHIELD_EMBER_GRID, SHIELD_EMBER_GRID],
     palette: {
-      o: '#170a09',
-      G: '#ebb238',
-      D: '#302428',
-      F: '#ff8e24',
-      W: '#fff0a6',
-      R: '#de2e21',
+      o: '#170a10',
+      G: '#f5c84c',
+      D: '#2e1e30',
+      F: '#ff962e',
+      W: '#fff7c2',
+      R: '#e63724',
     },
   },
   monster_book: {
@@ -1434,10 +2032,51 @@ export const ITEM_SPRITES: Record<ItemId, SpriteDefinition> = {
       R: '#f24150',
     },
   },
+  bomb: {
+    frames: [BOMB_F0, BOMB_F1],
+    palette: {
+      o: '#0c0a12',
+      D: '#2b2638',
+      H: '#5d5478',
+      W: '#fff9d6',
+      P: '#9b5de5',
+      G: '#c49b4b',
+      F: '#ff6e24',
+    },
+  },
+  warp_feather: {
+    frames: [WARP_FEATHER_F0, WARP_FEATHER_F1],
+    palette: {
+      o: '#100e21',
+      W: '#ffffff',
+      C: '#5ce8ff',
+      V: '#a78bfa',
+      G: '#f5c84c',
+    },
+  },
+  charm_frost: {
+    frames: [CHARM_FROST_F0, CHARM_FROST_F1],
+    palette: {
+      o: '#0c1829',
+      S: '#b8d4eb',
+      C: '#47caff',
+      W: '#f0fdff',
+    },
+  },
+  charm_flame: {
+    frames: [CHARM_FLAME_F0, CHARM_FLAME_F1],
+    palette: {
+      o: '#1c0a08',
+      G: '#f0bd46',
+      R: '#e63724',
+      F: '#ff962e',
+      W: '#fff7c2',
+    },
+  },
 };
 
 // ============================================================================
-// 4. MONSTER SPRITES (ALL 27 CANONICAL MonsterId, 2-FRAME IDLE ANIMATED)
+// 4. MONSTER SPRITES (ALL 54 CANONICAL MonsterId, 2-FRAME IDLE ANIMATED)
 // ============================================================================
 
 const SLIME_CUTE_F0: PixelGrid = [
@@ -2473,6 +3112,1103 @@ const BOSS_PRIMORDIAL_SHADOW_24_F1: PixelGrid = [
   '........................',
 ];
 
+// ============================================================================
+// 4C. V4 EXPANSION MONSTER GRIDS (16x16 MOBS + 15 NEW 24x24 BOSSES/MINIBOSSES/ELITES)
+// ============================================================================
+
+const MOSS_CRAWLER_F0: PixelGrid = [
+  '................',
+  '....T......T....',
+  '...oTo.TT.oTo...',
+  '..oTTToTToTTTo..',
+  '.oGLLGLLLLGLLGo.',
+  '.oGLHHGLLGHHLGo.',
+  'oGLGLLGLLGLLGLGo',
+  'oGLLoELLLLoELLGo',
+  'oGLLooLLLLooLLGo',
+  '.oMLLLLLLLLLLMo.',
+  '.oMMDDDDDDDDMMo.',
+  '..oDDooDDooDDo..',
+  '.oDDo..oo..oDDo.',
+  '.ooo........ooo.',
+  '................',
+  '................',
+];
+
+const MOSS_CRAWLER_F1: PixelGrid = [
+  '................',
+  '................',
+  '...T..T..T..T...',
+  '..oTToTTTToTTo..',
+  '.oGLLGLLLLGLLGo.',
+  'oGGLHHGLLGHHLGGo',
+  'oGLGLLGLLGLLGLGo',
+  'oGLLoELLLLoELLGo',
+  'oGLLooLLLLooLLGo',
+  '.oMLLLLLLLLLLMo.',
+  '.oMMDDDDDDDDMMo.',
+  '.oDDo.oDDo.oDDo.',
+  '.ooo..oooo..ooo.',
+  '................',
+  '................',
+  '................',
+];
+
+const CRYPT_SPIDER_F0: PixelGrid = [
+  '................',
+  '................',
+  '.oo..........oo.',
+  'oDDo..oooo..oDDo',
+  '.oDo.oDDDDooDo..',
+  '..oo.oDHHDDoo...',
+  '.ooDoDDDDDDDoDo.',
+  'oDDooDDGGDDooDDo',
+  'oDo.oDEEEEDo.oDo',
+  '.o..oDWDDWDo..o.',
+  '..oo.oDDDDoo.oo.',
+  '.oDo..oooo..oDo.',
+  'oDo..........oDo',
+  '.o............o.',
+  '................',
+  '................',
+];
+
+const CRYPT_SPIDER_F1: PixelGrid = [
+  '................',
+  '.oo..........oo.',
+  'oDDo........oDDo',
+  '.oDo..oooo..oDo.',
+  '..oo.oDDDDoo.oo.',
+  '.ooDoDHHHHDoDoo.',
+  'oDDooDDGGDDooDDo',
+  'oDo.oDEEEEDo.oDo',
+  '.o..oDWDDWDo..o.',
+  '..oo.oDDDDo.oo..',
+  '.oDo..oooo..oDo.',
+  '.oD..........Do.',
+  '................',
+  '................',
+  '................',
+  '................',
+];
+
+const FROST_STALKER_F0: PixelGrid = [
+  '.....oooooo.....',
+  '....oDDDDDDo....',
+  '...oDDHHHHDDo...',
+  '...oDooooooDo...',
+  '...oDoEoEoDDo...',
+  '....oDooooDo....',
+  '..B.ooCCCCoo.B..',
+  '.BWoCCDDDDCCoWB.',
+  '.BWooDDDDDDooWB.',
+  '..ooDDCCCCDDoo..',
+  '....oDDDDDDo....',
+  '....oDD..DDo....',
+  '...oDD....DDo...',
+  '...ooo....ooo...',
+  '................',
+  '................',
+];
+
+const FROST_STALKER_F1: PixelGrid = [
+  '................',
+  '.....oooooo.....',
+  '....oDDDDDDo....',
+  '...oDDHHHHDDo...',
+  '...oDooooooDo...',
+  '..BoDoEoEoDDoB..',
+  '.BWo.ooCCoo.oWB.',
+  '.BWooCCDDCCooWB.',
+  '..o.oDDDDDDo.o..',
+  '...oDDCCCCDDo...',
+  '....oDDDDDDo....',
+  '....oDD..DDo....',
+  '...oDD....DDo...',
+  '...ooo....ooo...',
+  '................',
+  '................',
+];
+
+const EMBER_IMP_F0: PixelGrid = [
+  '..oo........oo..',
+  '..oFo.oooo.oFo..',
+  '.oFFooRRRRooFFo.',
+  '.oFFoRHHHHRoFFo.',
+  '..ooRREooERRoo..',
+  '....oRRWWWRo..W.',
+  '...ooRRRRRRooFW.',
+  '..oRRDGGGGDRoFT.',
+  '..oRRDDDDDDRo.T.',
+  '...oRRRRRRRoo.T.',
+  '....oRR..RRo..T.',
+  '....oDD..DDo....',
+  '...oDD....DDo...',
+  '...ooo....ooo...',
+  '................',
+  '................',
+];
+
+const EMBER_IMP_F1: PixelGrid = [
+  '................',
+  '..oo..oooo..oo..',
+  '.oFFooRRRRooFFo.',
+  'oFFFoRHHHHRoFFFo',
+  '.oFFoREooERoFFoW',
+  '..oo.oRWWWRo.FWF',
+  '...ooRRRRRRooFT.',
+  '..oRRDGGGGDRo.T.',
+  '..oRRDDDDDDRo.T.',
+  '...oRRRRRRRoo.T.',
+  '....oRR..RRo....',
+  '....oDD..DDo....',
+  '...oDD....DDo...',
+  '...ooo....ooo...',
+  '................',
+  '................',
+];
+
+const MAGMA_SLIME_F0: PixelGrid = [
+  '......F..F......',
+  '....F.oFFo.F....',
+  '...oFooooooFo...',
+  '..oDDHWWWWHDDo..',
+  '.oDDHFFFFFFHDDo.',
+  '.oDDFoEFFoEFDDo.',
+  'oDDDFooFFooFDDDo',
+  'oDDDFFFFFFFFDDDo',
+  'oDDFFWFFFFWFFDD.',
+  '.oDDDDFFFFDDDDo.',
+  '.oDDDDDDDDDDDDo.',
+  '..oDDDDDDDDDDo..',
+  '...oooooooooo...',
+  '................',
+  '................',
+  '................',
+];
+
+const MAGMA_SLIME_F1: PixelGrid = [
+  '.......WW.......',
+  '...F..oFFo..F...',
+  '..oFFooooooFFo..',
+  '.oDDHWWWWWWHDDo.',
+  '.oDDHFFFFFFHDDo.',
+  'oDDDFoEFFoEFDDDo',
+  'oDDDFooFFooFDDDo',
+  'oDDDFFWFFWFFDDDo',
+  'oDDFFFFFFFFFFDDo',
+  '.oDDDDFFFFDDDDo.',
+  '.oDDDDDDDDDDDDo.',
+  '..oooooooooooo..',
+  '................',
+  '................',
+  '................',
+  '................',
+];
+
+const CINDER_ARCHER_F0: PixelGrid = [
+  '.....oooooo.....',
+  '....oDDDDDDo....',
+  '...oDDHHHHDDo...',
+  '...oDooooooDo.o.',
+  '...oDoEoEoDDoFo.',
+  '....oDooooDoWGo.',
+  '...ooDDDDDDoFGo.',
+  '..oDDFFGGFFoWGo.',
+  '..oDDDDDDDDDFo..',
+  '...oDDDDDDDoo...',
+  '...oDDGGGGDo....',
+  '....oDD..DDo....',
+  '....oDD..DDo....',
+  '...oDDD..DDDo...',
+  '...ooo....ooo...',
+  '................',
+];
+
+const CINDER_ARCHER_F1: PixelGrid = [
+  '.....oooooo.....',
+  '....oDDDDDDo..o.',
+  '...oDDHHHHDDoFo.',
+  '...oDooooooDoWGo',
+  '...oDoEoEoDDoWGo',
+  '....oDooooDoFGo.',
+  '...ooDDDDDDooGo.',
+  '..oDDFFGGFFDo.o.',
+  '..oDDDDDDDDDo...',
+  '...oDDDDDDDDo...',
+  '...oDDGGGGDo....',
+  '....oDD..DDo....',
+  '....oDD..DDo....',
+  '...oDDD..DDDo...',
+  '...ooo....ooo...',
+  '................',
+];
+
+const ASTRAL_WISP_F0: PixelGrid = [
+  '.......W........',
+  '.....ooGoo......',
+  '...ooVVGVVoo....',
+  '..oVVWWWWWVVo...',
+  '.oVVWGGGGGWWVo..',
+  '.oVWGoEoEoGWVo..',
+  'oVVWGWWWWWGGVVo.',
+  '.oVWWGGGGGWVVo..',
+  '..oVVWWWWWVVo...',
+  '...ooVVVVVoo....',
+  '....oVVGVVoo....',
+  '.....oVGVVo.....',
+  '......oGVo......',
+  '..W....oo....W..',
+  '................',
+  '................',
+];
+
+const ASTRAL_WISP_F1: PixelGrid = [
+  '..W..........W..',
+  '......oGo.......',
+  '....ooVVVoo.....',
+  '..ooVVWWWVVoo...',
+  '.oVVWGGGGGWWVo..',
+  'oVVWGoEoEoGWVVo.',
+  'oVVWGWWWWWGGVVo.',
+  '.oVWWGGGGGWVVo..',
+  '..oVVWWWWWVVo...',
+  '...ooVVGVVoo....',
+  '....oVGVGVo.....',
+  '.....oVVVo......',
+  '......oGo.......',
+  '.......W........',
+  '................',
+  '................',
+];
+
+// --- 15 NEW HI-RES 24x24 BOSS / MINIBOSS / ELITE SPRITES ---
+
+// 5F Act 1 MiniBoss: 腐骨哨兵 (Rot Sentinel)
+const MINIBOSS_ROT_SENTINEL_24_F0: PixelGrid = [
+  '.......oo......oo.......',
+  '......oMMo.oo.oMMo......',
+  '......oMMoWWWWoMMo...S..',
+  '.....ooWWooooooWWoo..SW.',
+  '.....oWWoEEooEEoWWo..SW.',
+  '.....oWWWWooooWWWWo..SW.',
+  '......oWWoWWWWoWWo...SW.',
+  '....ooMMAAWWWWAAmMoo.SW.',
+  '...oMMAAAWWWWWWAAMMo.SW.',
+  '..oMMAAAMMWWWWMMAAAMoGo.',
+  '.oGGAAAAAMWWWWMMAAAAoGo.',
+  '.oGAAAAAMMWWWWMMAAAAoo..',
+  '.oGGAAAAAWWWWWWWAAAMo...',
+  '..oGGAAooAAWWAAooAAo....',
+  '...ooo..oAAWWAAo.oo.....',
+  '........oAMWWMAo........',
+  '.......oAAo..oAAo.......',
+  '.......oWWo..oWWo.......',
+  '......oMMAAo.oAAMMo.....',
+  '......oAAAAo.oAAAAo.....',
+  '......oGGGGooGGGGo......',
+  '......ooooo..ooooo......',
+  '...M................M...',
+  '........................',
+];
+
+const MINIBOSS_ROT_SENTINEL_24_F1: PixelGrid = [
+  '........................',
+  '.......oo......oo....S..',
+  '......oMMo.oo.oMMo...SW.',
+  '......oMMoWWWWoMMo...SW.',
+  '.....ooWWooooooWWoo..SW.',
+  '.....oWWoEEooEEoWWo..SW.',
+  '.....oWWWWooooWWWWo..SW.',
+  '....ooMMoWWWWWWoMMoo.SW.',
+  '...oMMAAAWWWWWWAAMMo.Go.',
+  '..oMMAAAMMWWWWMMAAAMoGo.',
+  '.oGGAAAAAMWWWWMMAAAAoo..',
+  '.oGAAAAAMMWWWWMMAAAAo...',
+  '.oGGAAAAAWWWWWWWAAAMo...',
+  '..oGGAAooAAWWAAooAAo....',
+  '...ooo..oAAWWAAo.oo.....',
+  '........oAMWWMAo........',
+  '.......oAAo..oAAo.......',
+  '.......oWWo..oWWo.......',
+  '......oMMAAo.oAAMMo.....',
+  '......oAAAAo.oAAAAo.....',
+  '......oGGGGooGGGGo......',
+  '......ooooo..ooooo......',
+  '.M........M..M........M.',
+  '........................',
+];
+
+// Act 2 Aura Elite: 孢子怨灵 (Spore Wraith)
+const SPORE_WRAITH_24_F0: PixelGrid = [
+  '.........oooooo.........',
+  '...G...ooGGGGGGoo...G...',
+  '..GWG.oGGDDDDDDGGo.GWG..',
+  '...G.oGGDHHHHHHDGGo.G...',
+  '.....oGDooooooooDGo.....',
+  '....oGDoWWooooWWoDGo....',
+  '....oGDoEEooooEEoDGo....',
+  '.....oGDooooooooDGo.....',
+  '....ooGGDDDDDDDDGGoo....',
+  '...oGGDDDDGGGGDDDDGGo...',
+  '..oGGDDDGWWWWWWGDDDGGo..',
+  '..oGDDDDGWWGGWWGDDDDGo..',
+  '..oGGDDDGWWWWWWGDDDGGo..',
+  '...oGGDDDDGGGGDDDDGGo...',
+  '...oGGDDDDDDDDDDDDGGo...',
+  '....oGGDDDDDDDDDDGGo....',
+  '....oGDDDooDDooDDDGo....',
+  '.....oDDo..oo..oDDo.....',
+  '.....oDo...DD...oDo.....',
+  '..G...o....oo....o...G..',
+  '.GWG................GWG.',
+  '..G..................G..',
+  '........................',
+  '........................',
+];
+
+const SPORE_WRAITH_24_F1: PixelGrid = [
+  '........................',
+  '.........oooooo.........',
+  '.......ooGGGGGGoo.......',
+  '..G...oGGDDDDDDGGo...G..',
+  '.GWG.oGGDHHHHHHDGGo.GWG.',
+  '..G..oGDooooooooDGo..G..',
+  '....oGDoEEooooEEoDGo....',
+  '....oGDoWWooooWWoDGo....',
+  '.....oGDooooooooDGo.....',
+  '...ooGGDDDDDDDDDDGGoo...',
+  '..oGGDDDDGWWWWGDDDDGGo..',
+  '..oGDDDDGWWGGWWGDDDDGo..',
+  '..oGGDDDDGWWWWGDDDDGGo..',
+  '...oGGDDDDGGGGDDDDGGo...',
+  '....oGGDDDDDDDDDDGGo....',
+  '....oGDDDDDDDDDDDDGo....',
+  '.....oDDDooDDooDDDo.....',
+  '..G...oDo..oo..oDo...G..',
+  '.GWG...o...DD...o...GWG.',
+  '..G........oo........G..',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+];
+
+// 15F Act 2 MiniBoss: 荆棘树妖王 (Thorn Dryad)
+const MINIBOSS_THORN_DRYAD_24_F0: PixelGrid = [
+  '.oo..T.....oo.....T..oo.',
+  'oGGo.oT..ooGGoo..To.oGGo',
+  '.oGGoTo.oGGGGGGooToGGo..',
+  '..oBBBooGGTTTTGGooBBBo..',
+  '...oBBooBBooooBBooBBo...',
+  '....oBBBoEEooEEoBBBo....',
+  '....oBBBBooooooBBBBo....',
+  '..ooGBBBBBGGGGGBBBBBGoo.',
+  '.oTTGBBBBGWWWWGBBBBBGTTo',
+  'oTGGGBBBBGWGGWGBBBBBGGTo',
+  'oTGGBBBBBGWWWWGBBBBBBGTo',
+  '.oTGBBBBBBGGGGBBBBBBGTo.',
+  '..oGGBBBBBBBBBBBBBBGGo..',
+  '...ooGBBBBBBBBBBBBGoo...',
+  '.....oBBBBGGGGGBBBo.....',
+  '.....oBBBBBBBBBBBBo.....',
+  '....oBBBBBo..oBBBBBo....',
+  '...oGBBBBo....oBBBBGo...',
+  '...oTBBBBo....oBBBBTo...',
+  '..oTTBBBBo....oBBBBTTo..',
+  '..oooBBBBoo..ooBBBBooo..',
+  '.....oooooo..oooooo.....',
+  '....G..............G....',
+  '........................',
+];
+
+const MINIBOSS_THORN_DRYAD_24_F1: PixelGrid = [
+  '.....T.....oo.....T.....',
+  '.oo..oT..ooGGoo..To..oo.',
+  'oGGooTo.oGGGGGGooToooGGo',
+  '.oGBBBooGGTTTTGGooBBBGo.',
+  '..oBBBooBBooooBBooBBBo..',
+  '....oBBBoWWooWWoBBBo....',
+  '....oBBBBooooooBBBBo....',
+  '.ooGGBBBBBGGGGGBBBBBGoo.',
+  'oTTGGGBBBGWWWWGBBBGGGTTo',
+  'oTGGGBBBBGWGGWGBBBBBGGTo',
+  '.oTGBBBBBGWWWWGBBBBBGTo.',
+  '..oTGBBBBBGGGGBBBBBGTo..',
+  '...oGGBBBBBBBBBBBBGGo...',
+  '....oGBBBBBBBBBBBBBGo...',
+  '.....oBBBBGGGGGBBBo.....',
+  '.....oBBBBBBBBBBBBo.....',
+  '....oBBBBBo..oBBBBBo....',
+  '...oGBBBBo....oBBBBGo...',
+  '...oTBBBBo....oBBBBTo...',
+  '..oTTBBBBo....oBBBBTTo..',
+  '..oooBBBBoo..ooBBBBooo..',
+  '.....oooooo..oooooo.....',
+  '..G........WW........G..',
+  '........................',
+];
+
+// Act 3 Elite: 寒冰巨像 (Ice Golem)
+const ICE_GOLEM_24_F0: PixelGrid = [
+  '.....W............W.....',
+  '....oWo..oooooo..oWo....',
+  '...oWCCooCCWWCCooCCWo...',
+  '...oCCCHHCCCCCCCHHCCo...',
+  '....oCCCoWWCCWWoCCCo....',
+  '....oCCCoEECCEEoCCCo....',
+  '..W.ooCCCCWWWWCCCCoo.W..',
+  '.oWCooCCCHHWWCCHHCCoCWo.',
+  'oWCCCHHCCCWWWWCCCHHCCCWo',
+  'oCCCHHCCCWWCCWWCCCHHCCCo',
+  'oCCCCCCCooWWWWooCCCCCCCo',
+  'oCCWWCCCooCCCCooCCCWWCCo',
+  'oCCCCCCCooCCCCooCCCCCCCo',
+  'oCCCHHCCooCWWCooCCHHCCCo',
+  '.oCCWWCCoCCCCCCoCCWWCCo.',
+  '..oCCCCo.oCCCCo.oCCCCo..',
+  '...oooo..oCWWCo..oooo...',
+  '........oCCooCCo........',
+  '.......oCCCooCCCo.......',
+  '......oCCHHooHHCCo......',
+  '......oCCCCooCCCCo......',
+  '.....oCCCCo..oCCCCo.....',
+  '.....ooooo....ooooo.....',
+  '........................',
+];
+
+const ICE_GOLEM_24_F1: PixelGrid = [
+  '........................',
+  '.....W...oooooo...W.....',
+  '....oWoooCCWWCCoooWo....',
+  '...oWCCHHCCCCCCCHHCWo...',
+  '....oCCCoEECCEEoCCCo....',
+  '....oCCCoWWCCWWoCCCo....',
+  '..W.ooCCCCWWWWCCCCoo.W..',
+  '.oWCooCCCHHWWCCHHCCoCWo.',
+  'oWCCCHHCCWWWWWWCCHHCCCWo',
+  'oCCCHHCCCWWCCWWCCCHHCCCo',
+  'oCCCCCCCooWWWWooCCCCCCCo',
+  'oCCWWCCCooCCCCooCCCWWCCo',
+  'oCCCCCCCooCCCCooCCCCCCCo',
+  'oCCCHHCCooCWWCooCCHHCCCo',
+  '.oCCWWCCoCCCCCCoCCWWCCo.',
+  '..oCCCCo.oCCCCo.oCCCCo..',
+  '...oooo..oCWWCo..oooo...',
+  '........oCCooCCo........',
+  '.......oCCCooCCCo.......',
+  '......oCCHHooHHCCo......',
+  '......oCCCCooCCCCo......',
+  '.....oCCCCo..oCCCCo.....',
+  '.....ooooo....ooooo.....',
+  '........................',
+];
+
+// Act 3 Aura Elite: 暴雪魔导士 (Blizzard Mage)
+const BLIZZARD_MAGE_24_F0: PixelGrid = [
+  '..........oooo..........',
+  '.........oCCCCo......W..',
+  '........oCCWWCCo....WCW.',
+  '.......oCCWWWWCCo..WCCCW',
+  '.......oCCBBBBCCo...WCW.',
+  '......oBBooooooBBo...C..',
+  '......oBoWWooWWoBo...C..',
+  '.......oBooooooBo....T..',
+  '.....ooCCCBBBBCCCoo..T..',
+  '....oCCWWBBBBBBWWCCo.T..',
+  '...oCCBBBBWCCWBBBBCCoT..',
+  '...oCCBBBWCCCCWBBBCCoT..',
+  '...oCCBBBBWCCWBBBBCCoT..',
+  '....oBBBBBBCCBBBBBo..T..',
+  '....oBBBCCCCCCCCBBo..T..',
+  '...oBBBBBBBCCBBBBBBBoT..',
+  '...oBBBDDDDCCDDDDDBBoT..',
+  '...oBBBDDDDCCDDDDDBBoT..',
+  '...oBBDDDDDCCDDDDDDBoT..',
+  '...oCCDDDDDCCDDDDDCCoT..',
+  '....oCCDDDDDDDDDDCCo.T..',
+  '....ooDDDo....oDDDoo....',
+  '.....oooo......oooo.....',
+  '........................',
+];
+
+const BLIZZARD_MAGE_24_F1: PixelGrid = [
+  '..........oooo.......W..',
+  '.........oCCCCo.....WCW.',
+  '........oCCWWCCo...WCWWC',
+  '.......oCCWWWWCCo...WCW.',
+  '.......oCCBBBBCCo....C..',
+  '......oBBooooooBBo...C..',
+  '......oBoEEooEEoBo...T..',
+  '.......oBooooooBo....T..',
+  '.....ooCCCBBBBCCCoo..T..',
+  '....oCCWWBBBBBBWWCCo.T..',
+  '...oCCBBBBWCCWBBBBCCoT..',
+  '...oCCBBBWCCCCWBBBCCoT..',
+  '...oCCBBBBWCCWBBBBCCoT..',
+  '....oBBBBBBCCBBBBBo..T..',
+  '....oBBBCCCCCCCCBBo..T..',
+  '...oBBBBBBBCCBBBBBBBoT..',
+  '...oBBBDDDDCCDDDDDBBoT..',
+  '...oBBBDDDDCCDDDDDBBoT..',
+  '...oBBDDDDDCCDDDDDDBoT..',
+  '...oCCDDDDDCCDDDDDCCo...',
+  '....oCCDDDDDDDDDDCCo....',
+  '....ooDDDo....oDDDoo....',
+  '.....oooo......oooo.....',
+  '........................',
+];
+
+// 25F Act 3 MiniBoss: 霜牙狼王 (Frost Alpha)
+const MINIBOSS_FROST_ALPHA_24_F0: PixelGrid = [
+  '...oo......oo......oo...',
+  '..oCWo....oWWo....oWCo..',
+  '..oCCWo..oWWWWo..oWCCo..',
+  '..oCCCWoooCCCCoooWCCCo..',
+  '...oCCCCBBBBBBBBCCCCo...',
+  '...oCCBBWWWWWWWWBBCCo...',
+  '..oCCBBoEEBBBBEEoBBCCo..',
+  '..oCCBBBBBooooBBBBBCCo..',
+  '...oCCBBBWBBBBWBBBCCo...',
+  '..ooWWCCBBWWWWBBCCWWoo..',
+  '.oWWCCCCBBBBBBBBCCCCWWo.',
+  '.oWCCCCBBBBBBBBBBCCCCWo.',
+  '..oCCCBBBBCWWCBBBBCCCo..',
+  '..oCCBBBBBCWWCBBBBBCCo..',
+  '...oCCBBBBBBBBBBBBCCo...',
+  '...oCBBBBBooooBBBBBCoo..',
+  '...oCBBBo......oBBBCo...',
+  '..oCBBBo........oBBBCo..',
+  '..oCBBBo........oBBBCo..',
+  '.oWWBBBo........oBBBWWo.',
+  '.oWWWoo..........ooWWWo.',
+  '..ooo..............ooo..',
+  '....W..............W....',
+  '........................',
+];
+
+const MINIBOSS_FROST_ALPHA_24_F1: PixelGrid = [
+  '........................',
+  '...oo......oo......oo...',
+  '..oCWo....oCCo....oWCo..',
+  '..oCCWo..oWWWWo..oWCCo..',
+  '..oCCCWoooCCCCoooWCCCo..',
+  '...oCCCCBBBBBBBBCCCCo...',
+  '..oCCCBBWWWWWWWWBBCCCo..',
+  '..oCCBBoEEBBBBEEoBBCCo..',
+  '...oCCBBBBooooBBBBCCo...',
+  '..ooWWCCBWBBBBWBCCWWoo..',
+  '.oWWCCCCBBWWWWBBCCCCWWo.',
+  '.oWCCCCBBBBBBBBBBCCCCWo.',
+  '..oCCCBBBBCWWCBBBBCCCo..',
+  '..oCCBBBBBCWWCBBBBBCCo..',
+  '...oCCBBBBBBBBBBBBCCo...',
+  '...oCBBBBBooooBBBBBCoo..',
+  '...oCBBBo......oBBBCo...',
+  '..oCBBBo........oBBBCo..',
+  '..oCBBBo........oBBBCo..',
+  '.oWWBBBo........oBBBWWo.',
+  '.oWWWoo..........ooWWWo.',
+  '..ooo..............ooo..',
+  '..W..................W..',
+  '........................',
+];
+
+// 30F Act 3 MAJOR BOSS: 凛冬冰龙骑士 (Frost Dragon Knight)
+const BOSS_FROST_DRAGON_KNIGHT_24_F0: PixelGrid = [
+  '.W...oW...WWWW...Wo...W.',
+  'WCW..oCCooCCCCooCCo..WCW',
+  'WCCWooCCBBBBBBBBCCooWCCW',
+  'oWCCCooBooooooooBooCCCWo',
+  'oWCCCooBoEEooEEoBooCCCWo',
+  '.oWCCCoBooooooooBoCCCWo.',
+  '..oWCCooCCWWWWCCooCCWo..',
+  '..oCCooBBBBBBBBBBooCCo..',
+  '.oCCooBBCCWWWWCCBBooCCo.',
+  '.oCooBBBCWWWWWWCBBBooCo.',
+  '..o.oBBBCCWWWWCCBBBoGo..',
+  '....oBBBBBBBBBBBBBBGoW..',
+  '....oBBBCBBBBBBCBBBoGW..',
+  '....oBBBCCWWWWCCBBBoGW..',
+  '.....oBBBBCCCCBBBBo.GW..',
+  '.....oBBBBBBBBBBBBo.GW..',
+  '......oBBBo..oBBBo..GW..',
+  '......oCCBo..oBCCo..GW..',
+  '.....oBBBBo..oBBBBo.GW..',
+  '.....oCWWBo..oBWWCo.W...',
+  '....oCCCCCooooCCCCCo....',
+  '....oooooo....oooooo....',
+  '..W..................W..',
+  '........................',
+];
+
+const BOSS_FROST_DRAGON_KNIGHT_24_F1: PixelGrid = [
+  'W....oW..WWWWWW..Wo....W',
+  'WCW..oCCooCCCCooCCo..WCW',
+  'WCCW.oCCBBBBBBBBCCo.WCCW',
+  'oWCCWooBooooooooBooWCCWo',
+  'oWCCCooBoWWooWWoBooCCCWo',
+  'oWCCCCoBooooooooBoCCCCWo',
+  '.oWCCCooCCWWWWCCooCCCWo.',
+  '..oCCooBBBBBBBBBBooCCo..',
+  '.oCCooBBCCWWWWCCBBooCCo.',
+  '.oCooBBBCWWWWWWCBBBooCo.',
+  '..o.oBBBCCWWWWCCBBBoGoW.',
+  '....oBBBBBBBBBBBBBBGoCW.',
+  '....oBBBCBBBBBBCBBBoGCW.',
+  '....oBBBCCWWWWCCBBBoGCW.',
+  '.....oBBBBCCCCBBBBo.GCW.',
+  '.....oBBBBBBBBBBBBo.GCW.',
+  '......oBBBo..oBBBo..GCW.',
+  '......oCCBo..oBCCo..GW..',
+  '.....oBBBBo..oBBBBo.W...',
+  '.....oCWWBo..oBWWCo.....',
+  '....oCCCCCooooCCCCCo....',
+  '....oooooo....oooooo....',
+  '....W..............W....',
+  '........................',
+];
+
+// Act 4 Aura Elite: 熔岩狂兽 (Lava Brute)
+const LAVA_BRUTE_24_F0: PixelGrid = [
+  '....oo............oo....',
+  '...oFFo..oooooo..oFFo...',
+  '...oFFooDDDDDDDDooFFo...',
+  '....ooDDFFDDDDFFDDoo....',
+  '....oDDDoWWDDWWoDDDo....',
+  '....oDDDoEEDDEEoDDDo....',
+  '..ooDDDDDDFFFFDDDDDDoo..',
+  '.oDDDFFDDDFWWFDDDFFDDDo.',
+  'oDDDFFDDDFWWWWFDDDFFDDDo',
+  'oDDDDDDDFWWFFWWFDDDDDDDo',
+  'oDDFFDDDoFFWWFFoDDDFFDD.',
+  'oDDDDDDDoDDFFDDooDDDDDDo',
+  'oDDDFFDDooDDDDooDDFFDDDo',
+  '.oDDDDDDoDDFFDDooDDDDDo.',
+  '..oDDDDooDDDDDDooDDDDo..',
+  '...oooo..oDFFDDo..ooo...',
+  '........oDDooDDo........',
+  '.......oDDDooDDDo.......',
+  '......oDDFFooFFDDoo.....',
+  '......oDDDDooDDDDDo.....',
+  '.....oFFDDooDDFFDo......',
+  '.....ooooo..ooooo.......',
+  '..F..................F..',
+  '........................',
+];
+
+const LAVA_BRUTE_24_F1: PixelGrid = [
+  '........................',
+  '....oo...oooooo...oo....',
+  '...oFFooDDDDDDDDooFFo...',
+  '....ooDDWWDDDDWWDDoo....',
+  '....oDDDoEEDDEEoDDDo....',
+  '....oDDDoWWDDWWoDDDo....',
+  '..ooDDDDDDFFFFDDDDDDoo..',
+  '.oDDDFFDDDFWWFDDDFFDDDo.',
+  'oDDDFFDDDFWWWWFDDDFFDDDo',
+  'oDDDDDDDFWWFFWWFDDDDDDDo',
+  'oDDWWDDDoFFWWFFoDDDWWDD.',
+  'oDDDDDDDoDDFFDDooDDDDDDo',
+  'oDDDFFDDooDDDDooDDFFDDDo',
+  '.oDDDDDDoDDFFDDooDDDDDo.',
+  '..oDDDDooDDDDDDooDDDDo..',
+  '...oooo..oDWWDDoo.ooo...',
+  '........oDDooDDo........',
+  '.......oDDDooDDDo.......',
+  '......oDDFFooFFDDoo.....',
+  '......oDDDDooDDDDDo.....',
+  '.....oFFDDooDDFFDo......',
+  '.....ooooo..ooooo.......',
+  '....F..............F....',
+  '........................',
+];
+
+// 35F Act 4 MiniBoss: 炎魔锻造师 (Forge Demon)
+const MINIBOSS_FORGE_DEMON_24_F0: PixelGrid = [
+  '..oo................oo..',
+  '.oGGoo....oooo....ooGGo.',
+  '..oGGoo.ooDDDDoo.ooGGo..',
+  '...oGGoDDFFDDFFDDooGo...',
+  '....ooDDooooooooDDoo.FF.',
+  '.....oDDoWWooWWoDDo.FWWF',
+  '.....oDDoEEooEEoDDo.FWWF',
+  '...ooGGDDDDDDDDDDGGooFF.',
+  '..oGGDDDFWWFFWWFDDDGGoo.',
+  '.oGDDDDDFWFFFFWFDDDDDGo.',
+  '.oGDDDDDFFFFFFFFDDDDDGo.',
+  '.oGGDDDDDDFFFFDDDDDDGGo.',
+  '..oGDDDDDDGGGGDDDDDDGo..',
+  '...oDDDDDGGGGGGDDDDDo...',
+  '....oDDDDDDDDDDDDDDo....',
+  '.....oDDFFooooFFDDoo....',
+  '.....oDDDo....oDDDo.....',
+  '....oGDDDo....oDDDGo....',
+  '....oDDDDo....oDDDDo....',
+  '....oFFGDo....oDGFFo....',
+  '...oGGGGGo....oGGGGGo...',
+  '...oooooo......oooooo...',
+  '..F..................F..',
+  '........................',
+];
+
+const MINIBOSS_FORGE_DEMON_24_F1: PixelGrid = [
+  '..oo................oo..',
+  '.oGGoo....oooo....ooGGo.',
+  '..oGGoo.ooDDDDoo.ooGGoF.',
+  '...oGGoDDFFDDFFDDooGoWWF',
+  '....ooDDooooooooDDooFWWF',
+  '.....oDDoEEooEEoDDo.FWWF',
+  '.....oDDoWWooWWoDDo..FF.',
+  '...ooGGDDDDDDDDDDGGooG..',
+  '..oGGDDDFWWWWWWFDDDGGGo.',
+  '.oGDDDDDFWFFFFWFDDDDDGo.',
+  '.oGDDDDDFFFFFFFFDDDDDGo.',
+  '.oGGDDDDDDFFFFDDDDDDGGo.',
+  '..oGDDDDDDGGGGDDDDDDGo..',
+  '...oDDDDDGGGGGGDDDDDo...',
+  '....oDDDDDDDDDDDDDDo....',
+  '.....oDDFFooooFFDDoo....',
+  '.....oDDDo....oDDDo.....',
+  '....oGDDDo....oDDDGo....',
+  '....oDDDDo....oDDDDo....',
+  '....oFFGDo....oDGFFo....',
+  '...oGGGGGo....oGGGGGo...',
+  '...oooooo......oooooo...',
+  '....F......W.......F....',
+  '........................',
+];
+
+// Act 5 Elite: 星辉守望者 (Star Sentinel)
+const STAR_SENTINEL_24_F0: PixelGrid = [
+  '..W....GGGGGGGGGG....W..',
+  '.WGW..oG..WWWW..Go..WGW.',
+  '..W.....oGDDDDGo.....W..',
+  '..G....oGooooooGo....G..',
+  '..G....oGoWWooWGo....G..',
+  '..G....oGooooooGo....G..',
+  '..G...ooGGDDDDGGoo...G..',
+  '..G..oGGDDGWWGDDGGo..G..',
+  '..G.oGDDDDGGGGDDDDGo.G..',
+  '..G.oGDDDGWWWWGDDDGo.G..',
+  '..G..oGDDDGGGGDDDGo..G..',
+  '..G...oGGDDDDDDGGo...G..',
+  '..G....oGDDDDDDGo....G..',
+  '..G....oGDGGGGDGo....G..',
+  '..G.....oGDDDDGo.....G..',
+  '..G.....oDDoDDo......G..',
+  '..G....oGDDooDDGo....G..',
+  '.......oDDo..oDDo.......',
+  '......oGGDo..oDGGo......',
+  '......oDDDo..oDDDo......',
+  '.....oGGGGo..oGGGGo.....',
+  '.....ooooo....ooooo.....',
+  '....W..............W....',
+  '........................',
+];
+
+const STAR_SENTINEL_24_F1: PixelGrid = [
+  '.WGW..G.GGGGGGGG.G..WGW.',
+  '..W.....oGWWWWGo.....W..',
+  '..G.....oGDDDDGo.....G..',
+  '..G....oGooooooGo....G..',
+  '..G....oGoEEooEGo....G..',
+  '..G....oGooooooGo....G..',
+  '..G...ooGGDDDDGGoo...G..',
+  '..G..oGGDDGWWGDDGGo..G..',
+  '..G.oGDDDDGGGGDDDDGo.G..',
+  '..G.oGDDDGWWWWGDDDGo.G..',
+  '..G..oGDDDGGGGDDDGo..G..',
+  '..G...oGGDDDDDDGGo...G..',
+  '..G....oGDDDDDDGo....G..',
+  '..G....oGDGGGGDGo....G..',
+  '..G.....oGDDDDGo.....G..',
+  '........oDDoDDo.........',
+  '.......oGDDooDDGo.......',
+  '.......oDDo..oDDo.......',
+  '......oGGDo..oDGGo......',
+  '......oDDDo..oDDDo......',
+  '.....oGGGGo..oGGGGo.....',
+  '.....ooooo....ooooo.....',
+  '..W..................W..',
+  '........................',
+];
+
+// Act 5 Triple-Hit Elite: 深渊圣堂骑士 (Abyss Templar)
+const ABYSS_TEMPLAR_24_F0: PixelGrid = [
+  '.........oooooo......W..',
+  '.......ooVVVVVVoo...WVG.',
+  '....ooGoDDVVVVDDooGoWVG.',
+  '....oGooDDVVVVDDooGoWVG.',
+  '.....ooDDDooooDDDoo.WVG.',
+  '......oDDoEEooEEoDo.WVG.',
+  '......oDDooooooDDo..WVG.',
+  '.....ooGGDDDDDDGGoo.WVG.',
+  '...ooVVGGDDDDDDGGVVoWVG.',
+  '..oGGVVDDGWWWWGDDVVoGGG.',
+  '.oGVVGGDDDGGGGDDDVVooG..',
+  '.oGVGGDDDDWWWWDDDDVo....',
+  '.oGVVGGDDDGGGGDDDVVoo...',
+  '..oGGGGooDDDDDDooGGo....',
+  '...ooo..oDGGGGDo.oo.....',
+  '........oDDooDDo........',
+  '.......oGDDooDDGo.......',
+  '.......oDDo..oDDo.......',
+  '......oVVDDooDDVVo......',
+  '......oDDDDooDDDDo......',
+  '......oGGGo..oGGGo......',
+  '......oooo....oooo......',
+  '........................',
+  '........................',
+];
+
+const ABYSS_TEMPLAR_24_F1: PixelGrid = [
+  '........oooooooo....WV..',
+  '.......ooVVVVVVoo..WVG..',
+  '....ooGoDDVVVVDDooGWVG..',
+  '....oGooDDVVVVDDooGWVG..',
+  '.....ooDDDooooDDDooWVG..',
+  '......oDDoWWooWWoDoWVG..',
+  '......oDDooooooDDo.WVG..',
+  '.....ooGGDDDDDDGGooWVG..',
+  '...ooVVGGDDDDDDGGVVGGG..',
+  '..oGGVVDDGWWWWGDDVVooG..',
+  '.oGVVGGDDDGGGGDDDVVoo...',
+  '.oGVGGDDDDWWWWDDDDVo....',
+  '.oGVVGGDDDGGGGDDDVVoo...',
+  '..oGGGGooDDDDDDooGGo....',
+  '...ooo..oDGGGGDo.oo.....',
+  '........oDDooDDo........',
+  '.......oGDDooDDGo.......',
+  '.......oDDo..oDDo.......',
+  '......oVVDDooDDVVo......',
+  '......oDDDDooDDDDo......',
+  '......oGGGo..oGGGo......',
+  '......oooo....oooo......',
+  '........................',
+  '........................',
+];
+
+// Act 5 Aura-Magic Elite: 虚空织法者 (Void Channeler)
+const VOID_CHANNELER_24_F0: PixelGrid = [
+  '........ooGGGGoo........',
+  '..V....oGGVVVVGGo....V..',
+  '.VGV..oGVVDDDDVVGo..VGV.',
+  '..V...oVooooooooVo...V..',
+  '......oVoWWooWWoVo......',
+  '......oVoEEooEEoVo......',
+  '.......oVooooooVo.......',
+  '.....ooGGVVVVVVGGoo.....',
+  '....oGGVVDDDDDDVVGGo....',
+  '...oGVVDDGWWWWGDDVVGo...',
+  '..oGVVDDGWVVVVWGDDVVGo..',
+  '..oGVVDDGWVWWVWGDDVVGo..',
+  '..oGVVDDGWVVVVWGDDVVGo..',
+  '...oGVVDDGWWWWGDDVVGo...',
+  '...oGGVVDDDDDDDDVVGGo...',
+  '....oGVVDDDDDDDDVVGo....',
+  '....oVVDDDoDDDoDDDVo....',
+  '.....oDDDo.oo.oDDDo.....',
+  '..G...oDo......oDo...G..',
+  '.GWG...o........o...GWG.',
+  '..G..................G..',
+  '........................',
+  '........................',
+  '........................',
+];
+
+const VOID_CHANNELER_24_F1: PixelGrid = [
+  '........................',
+  '........ooGGGGoo........',
+  '.V.....oGGVVVVGGo.....V.',
+  'VGV...oGVVDDDDVVGo...VGV',
+  '.V....oVooooooooVo....V.',
+  '......oVoEEooEEoVo......',
+  '......oVoWWooWWoVo......',
+  '.......oVooooooVo.......',
+  '....ooGGGVVVVVVGGGoo....',
+  '...oGVVDDGWWWWGDDVVGo...',
+  '..oGVVDDGWVWWVWGDDVVGo..',
+  '..oGVVDDGWWWWWWGDDVVGo..',
+  '..oGVVDDGWVWWVWGDDVVGo..',
+  '...oGVVDDGWWWWGDDVVGo...',
+  '....oGGVVDDDDDDVVGGo....',
+  '....oVVDDDDDDDDDDVVo....',
+  '.....oDDDooDDooDDDo.....',
+  '..G...oDo..oo..oDo...G..',
+  '.GWG...o........o...GWG.',
+  '..G..................G..',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+];
+
+// Act 5 Vampire Elite: 日蚀血族 (Eclipse Vampire)
+const ECLIPSE_VAMPIRE_24_F0: PixelGrid = [
+  '.......GGGGGGGGGG.......',
+  '.....oG..oooooo..Go.....',
+  '.....oGooWWWWWWooGo.....',
+  '....oVVWWPPPPPPWWVVo..G.',
+  '...oDDVPPPEPPPEPPVDDo.G.',
+  '...oDDVPPPPPPPPPPVDDoG..',
+  '..oDDVVPPWPPPPWPPVVDDG..',
+  '..oDDVVVGWWWWWWGVVVGo...',
+  '.oDDVVVGGGVVVVGGGVVVo...',
+  '.oDDVVVVGGWWWWGGVVVVo...',
+  '.oDDVVVVVVGGGGVVVVVVo...',
+  '..oDDVVVVDDDDDDVVVVo....',
+  '..oDDVVVVDDDDDDVVVVo....',
+  '...oDVVVVDDDDDDVVVVo....',
+  '...oDVVVVDDDDDDVVVVo....',
+  '...oDVVDDDDDDDDDDVVo....',
+  '....oVVDDDo..oDDDVVo....',
+  '....oVVDDDo..oDDDVVo....',
+  '....oVVoDD....DDoVVo....',
+  '.....oo.oDo..oDo.oo.....',
+  '........oDo..oDo........',
+  '........ooo..ooo........',
+  '..G..................G..',
+  '........................',
+];
+
+const ECLIPSE_VAMPIRE_24_F1: PixelGrid = [
+  '......G.GGGGGGGG.G......',
+  '........oooooooo........',
+  '......ooWWWWWWWWoo...G..',
+  '....oVVWWPPPPPPWWVVoG...',
+  '...oDDVPPPEPPPEPPVDDG...',
+  '..oDDDVPPPPPPPPPPVDDD...',
+  '.oDDVVVPPWPPPPWPPVVVDo..',
+  'oDDDVVVVGWWWWWWGVVVVDo..',
+  'oDDVVVVGGGVVVVGGGVVVDo..',
+  '.oDDVVVVGGWWWWGGVVVVo...',
+  '.oDDVVVVVVGGGGVVVVVVo...',
+  '..oDDVVVVDDDDDDVVVVo....',
+  '..oDDVVVVDDDDDDVVVVo....',
+  '...oDVVVVDDDDDDVVVVo....',
+  '...oDVVVVDDDDDDVVVVo....',
+  '...oDVVDDDDDDDDDDVVo....',
+  '....oVVDDDo..oDDDVVo....',
+  '....oVVDDDo..oDDDVVo....',
+  '....oVVoDD....DDoVVo....',
+  '.....oo.oDo..oDo.oo.....',
+  '........oDo..oDo........',
+  '........ooo..ooo........',
+  '....G..............G....',
+  '........................',
+];
+
+// Act 5 Thorns-Pierce Elite: 星穹巨像 (Astral Colossus)
+const ASTRAL_COLOSSUS_24_F0: PixelGrid = [
+  '....G..............G....',
+  '...oGo..oooooooo..oGo...',
+  '..oGGDooDDGGGGDDooDGGo..',
+  '..oGDDHHDDDDDDDDHHDDGo..',
+  '...oDDDoWWDDDDWWoDDDo...',
+  '...oDDDoGGDDDDGGoDDDo...',
+  '.G.ooDDDDDGWWGDDDDDoo.G.',
+  'oGDooDDDGGWWWWGGDDDooDGo',
+  'oGDDHHDDGWWGGWWGDDHHDDGo',
+  'oDDDDDDDGWGGGGWGDDDDDDDo',
+  'oDDGGDDooGWWWWGooDDGGDDo',
+  'oDDDDDDooDDGGDDooDDDDDDo',
+  'oDDDHHDo.oDDDDoo.oHHDDDo',
+  '.oDDGGDo.oDGGDDo.oGGDDo.',
+  '..oDDDDo.oDDDDDo.oDDDDo.',
+  '...oooo...oGGo....oooo..',
+  '.........oGWWGo.........',
+  '........oDDooDDo........',
+  '.......oGDDooDDGo.......',
+  '......oDDDDooDDDDo......',
+  '......oGGGooooGGGo......',
+  '......oooo....oooo......',
+  '..W..................W..',
+  '........................',
+];
+
+const ASTRAL_COLOSSUS_24_F1: PixelGrid = [
+  '........................',
+  '....G...oooooooo...G....',
+  '...oGoooDDGGGGDDoooGo...',
+  '..oGGDHHDDDDDDDDHHDGGo..',
+  '...oDDDoGGDDDDGGoDDDo...',
+  '...oDDDoWWDDDDWWoDDDo...',
+  '.G.ooDDDDDGWWGDDDDDoo.G.',
+  'oGDooDDDGGWWWWGGDDDooDGo',
+  'oGDDHHDDGWWWWWWGDDHHDDGo',
+  'oDDDDDDDGWGGGGWGDDDDDDDo',
+  'oDDWWDDooGWWWWGooDDWWDDo',
+  'oDDDDDDooDDGGDDooDDDDDDo',
+  'oDDDHHDo.oDDDDoo.oHHDDDo',
+  '.oDDGGDo.oDGGDDo.oGGDDo.',
+  '..oDDDDo.oDDDDDo.oDDDDo.',
+  '...oooo...oWGo....oooo..',
+  '.........oGWWGo.........',
+  '........oDDooDDo........',
+  '.......oGDDooDDGo.......',
+  '......oDDDDooDDDDo......',
+  '......oGGGooooGGGo......',
+  '......oooo....oooo......',
+  '....W..............W....',
+  '........................',
+];
+
+// 45F Act 5 MiniBoss: 深渊双子狱长 (Twin Warden)
+const MINIBOSS_TWIN_WARDEN_24_F0: PixelGrid = [
+  '.W...oGGo......oGGo...W.',
+  'WVG.oGDDGo....oGDDGo.GVW',
+  'WVG.oDoEoGooooGoEoDo.GVW',
+  '.VG..oDDGDDDDDDGDDo..GV.',
+  '.G...ooGGDDDDDDGGoo...G.',
+  '.G..oVVGDDGWWGDDGVVo..G.',
+  '.G.oGVVDDDDGGDDDDVVGo.G.',
+  '.G.oGVVDDGGGGGGDDVVGo.G.',
+  '.G..oGVDDDWWWWDDDVGo..G.',
+  '.G...oGGDDDDDDDDGGo...G.',
+  '.G....oGDDGGGGDDGo....G.',
+  '.G....oGDDDDDDDDGo....G.',
+  '.G....oGDDGVVGDDGo....G.',
+  '.G.....oGDDDDDDGo.....G.',
+  '.G.....oDDGooGDDo.....G.',
+  '.G....oGDDDo.oDDDGo...G.',
+  '......oDDDo...oDDDo.....',
+  '.....oVVDDDo.oDDDVVoo...',
+  '.....oDDDDDo.oDDDDDDo...',
+  '.....oGGGGGo.oGGGGGGoo..',
+  '.....oooooo...ooooooo...',
+  '...V..................V.',
+  '..GWG................GWG',
+  '........................',
+];
+
+const MINIBOSS_TWIN_WARDEN_24_F1: PixelGrid = [
+  'WV...oGGo......oGGo...VW',
+  'WVG.oGDDGo....oGDDGo.GVW',
+  '.VG.oDoWoGooooGoWoDo.GV.',
+  '.G...oDDGDDDDDDGDDo...G.',
+  '.G...ooGGDDDDDDGGoo...G.',
+  '.G..oVVGDDGWWGDDGVVo..G.',
+  '.G.oGVVDDDDGGDDDDVVGo.G.',
+  '.G.oGVVDDGGGGGGDDVVGo.G.',
+  '.G..oGVDDDWWWWDDDVGo..G.',
+  '.G...oGGDDDDDDDDGGo...G.',
+  '.G....oGDDGGGGDDGo....G.',
+  '.G....oGDDDDDDDDGo....G.',
+  '.G....oGDDGVVGDDGo....G.',
+  '.G.....oGDDDDDDGo.....G.',
+  '.......oDDGooGDDo.......',
+  '......oGDDDo.oDDDGo.....',
+  '......oDDDo...oDDDo.....',
+  '.....oVVDDDo.oDDDVVoo...',
+  '.....oDDDDDo.oDDDDDDo...',
+  '.....oGGGGGo.oGGGGGGoo..',
+  '.....oooooo...ooooooo...',
+  '.....V..............V...',
+  '....GWG............GWG..',
+  '........................',
+];
+
 export const MONSTER_SPRITES: Record<MonsterId, SpriteDefinition> = {
   // Act 1
   slime_green: {
@@ -2835,10 +4571,352 @@ export const MONSTER_SPRITES: Record<MonsterId, SpriteDefinition> = {
     },
     isBoss: true,
   },
+
+  // --- V4 EXPANSION: 27 NEW CANONICAL MONSTERS (TOTAL = 54) ---
+
+  // Act 1 MiniBoss (5F)
+  miniboss_rot_sentinel: {
+    size: 24,
+    frames: [MINIBOSS_ROT_SENTINEL_24_F0, MINIBOSS_ROT_SENTINEL_24_F1],
+    palette: {
+      o: '#0f1410',
+      M: '#427d4a',
+      m: '#2c5433',
+      W: '#e3dec8',
+      E: '#5cf58c',
+      A: '#55616e',
+      G: '#8f6b32',
+      S: '#c4d4e3',
+    },
+    isMiniBoss: true,
+  },
+
+  // Act 2 New Mobs & MiniBoss (11F-20F 翡翠古墓)
+  moss_crawler: {
+    frames: [MOSS_CRAWLER_F0, MOSS_CRAWLER_F1],
+    palette: {
+      o: '#0d1a11',
+      T: '#a3ff8c',
+      G: '#3ca35d',
+      L: '#2a7545',
+      H: '#6de38b',
+      M: '#1c5231',
+      D: '#133822',
+      E: '#ffe166',
+    },
+  },
+  crypt_spider: {
+    frames: [CRYPT_SPIDER_F0, CRYPT_SPIDER_F1],
+    palette: {
+      o: '#0a120e',
+      D: '#253830',
+      H: '#446958',
+      G: '#34d399',
+      E: '#ff3b4d',
+      W: '#e8fff4',
+    },
+  },
+  spore_wraith: {
+    size: 24,
+    frames: [SPORE_WRAITH_24_F0, SPORE_WRAITH_24_F1],
+    palette: {
+      o: '#09140e',
+      G: '#2ee68a',
+      D: '#1a3829',
+      H: '#3a6e52',
+      W: '#d6ffea',
+      E: '#a6ff4d',
+    },
+  },
+  miniboss_thorn_dryad: {
+    size: 24,
+    frames: [MINIBOSS_THORN_DRYAD_24_F0, MINIBOSS_THORN_DRYAD_24_F1],
+    palette: {
+      o: '#0c140d',
+      T: '#9dff6e',
+      G: '#2eb86b',
+      B: '#523828',
+      E: '#ffe466',
+      W: '#dbffea',
+    },
+    isMiniBoss: true,
+  },
+
+  // Act 3 New Mobs, MiniBoss & Major Boss (21F-30F 寒霜冰宫)
+  ice_slime: {
+    frames: [SLIME_CUTE_F0, SLIME_CUTE_F1],
+    palette: {
+      o: '#0d1c2e',
+      W: '#ffffff',
+      H: '#b3efff',
+      L: '#4ec8f5',
+      M: '#2684bd',
+      D: '#164d80',
+      E: '#e8fcff',
+    },
+  },
+  frost_wolf: {
+    frames: [HELL_HOUND_F0, HELL_HOUND_F1],
+    palette: {
+      o: '#0d1726',
+      D: '#4a6e91',
+      F: '#7ce3ff',
+      W: '#f0fdff',
+      E: '#5cf5ff',
+    },
+  },
+  glacial_sentry: {
+    frames: [KNIGHT_F0, KNIGHT_F1],
+    palette: {
+      o: '#0b1524',
+      C: '#6be5ff',
+      A: '#5c8ab5',
+      H: '#c4eaff',
+      E: '#e6fcff',
+      B: '#2a517a',
+      G: '#99dcff',
+      S: '#e0f8ff',
+      W: '#ffffff',
+    },
+  },
+  snow_witch: {
+    frames: [MAGE_F0, MAGE_F1],
+    palette: {
+      o: '#0c1526',
+      R: '#2e588a',
+      H: '#85c4f0',
+      L: '#cceeff',
+      D: '#19355c',
+      E: '#7df5ff',
+      T: '#7fa8cc',
+      G: '#5ce3ff',
+      W: '#ffffff',
+    },
+  },
+  frost_stalker: {
+    frames: [FROST_STALKER_F0, FROST_STALKER_F1],
+    palette: {
+      o: '#0a121f',
+      D: '#243c59',
+      H: '#5785b0',
+      C: '#5cc8f5',
+      B: '#8eeeff',
+      W: '#f0fdff',
+      E: '#73f7ff',
+    },
+  },
+  ice_golem: {
+    size: 24,
+    frames: [ICE_GOLEM_24_F0, ICE_GOLEM_24_F1],
+    palette: {
+      o: '#0c1829',
+      C: '#4d92c4',
+      H: '#99d8ff',
+      W: '#f0fdff',
+      E: '#47f0ff',
+    },
+  },
+  blizzard_mage: {
+    size: 24,
+    frames: [BLIZZARD_MAGE_24_F0, BLIZZARD_MAGE_24_F1],
+    palette: {
+      o: '#0a1426',
+      C: '#5ce0ff',
+      B: '#2a5082',
+      D: '#152d52',
+      W: '#f2fdff',
+      E: '#9ef7ff',
+      T: '#8cb8db',
+    },
+  },
+  miniboss_frost_alpha: {
+    size: 24,
+    frames: [MINIBOSS_FROST_ALPHA_24_F0, MINIBOSS_FROST_ALPHA_24_F1],
+    palette: {
+      o: '#0b1424',
+      B: '#466c94',
+      C: '#78d4ff',
+      W: '#f2fdff',
+      E: '#42f2ff',
+    },
+    isMiniBoss: true,
+  },
+  boss_frost_dragon_knight: {
+    size: 24,
+    frames: [BOSS_FROST_DRAGON_KNIGHT_24_F0, BOSS_FROST_DRAGON_KNIGHT_24_F1],
+    palette: {
+      o: '#091121',
+      B: '#2a4c78',
+      C: '#59c4f5',
+      W: '#f2fdff',
+      E: '#5cf5ff',
+      G: '#a8dfff',
+    },
+    isBoss: true,
+  },
+
+  // Act 4 New Mobs & MiniBoss (31F-40F 熔岩炼狱)
+  ember_imp: {
+    frames: [EMBER_IMP_F0, EMBER_IMP_F1],
+    palette: {
+      o: '#1a0808',
+      R: '#c92e24',
+      H: '#f56a47',
+      F: '#ff962e',
+      W: '#fff4b8',
+      E: '#ffe45c',
+      D: '#4a1714',
+      G: '#ebba44',
+      T: '#662b1c',
+    },
+  },
+  magma_slime: {
+    frames: [MAGMA_SLIME_F0, MAGMA_SLIME_F1],
+    palette: {
+      o: '#170808',
+      D: '#382526',
+      H: '#694340',
+      F: '#ff5e1f',
+      W: '#fff099',
+      E: '#ffdf57',
+    },
+  },
+  cinder_archer: {
+    frames: [CINDER_ARCHER_F0, CINDER_ARCHER_F1],
+    palette: {
+      o: '#14090a',
+      D: '#3b2426',
+      H: '#70413e',
+      F: '#ff6624',
+      G: '#e6b23c',
+      W: '#fff3b0',
+      E: '#ff9638',
+    },
+  },
+  lava_brute: {
+    size: 24,
+    frames: [LAVA_BRUTE_24_F0, LAVA_BRUTE_24_F1],
+    palette: {
+      o: '#140808',
+      D: '#382224',
+      F: '#ff521c',
+      W: '#ffed8c',
+      E: '#ffe14d',
+    },
+  },
+  miniboss_forge_demon: {
+    size: 24,
+    frames: [MINIBOSS_FORGE_DEMON_24_F0, MINIBOSS_FORGE_DEMON_24_F1],
+    palette: {
+      o: '#140708',
+      D: '#362126',
+      G: '#e8a838',
+      F: '#ff5a1f',
+      W: '#fff2a6',
+      E: '#ff3838',
+    },
+    isMiniBoss: true,
+  },
+
+  // Act 5 New Mobs & MiniBoss (41F-50F 星渊圣殿)
+  astral_wisp: {
+    frames: [ASTRAL_WISP_F0, ASTRAL_WISP_F1],
+    palette: {
+      o: '#0c081a',
+      V: '#8c5cf5',
+      G: '#f5c84c',
+      W: '#fffce6',
+      E: '#5ce8ff',
+    },
+  },
+  void_stalker: {
+    frames: [FROST_STALKER_F0, FROST_STALKER_F1],
+    palette: {
+      o: '#0b0817',
+      D: '#241a3d',
+      H: '#543c87',
+      C: '#a773ff',
+      B: '#f5c84c',
+      W: '#fff8d4',
+      E: '#ff5e8c',
+    },
+  },
+  star_sentinel: {
+    size: 24,
+    frames: [STAR_SENTINEL_24_F0, STAR_SENTINEL_24_F1],
+    palette: {
+      o: '#0c0917',
+      D: '#27203d',
+      G: '#f2c249',
+      W: '#fffbe0',
+      E: '#6be5ff',
+    },
+  },
+  abyss_templar: {
+    size: 24,
+    frames: [ABYSS_TEMPLAR_24_F0, ABYSS_TEMPLAR_24_F1],
+    palette: {
+      o: '#0b0814',
+      D: '#241c38',
+      V: '#8f59f2',
+      G: '#f0bd46',
+      W: '#fff9d6',
+      E: '#ff5478',
+    },
+  },
+  void_channeler: {
+    size: 24,
+    frames: [VOID_CHANNELER_24_F0, VOID_CHANNELER_24_F1],
+    palette: {
+      o: '#0a0714',
+      D: '#201836',
+      V: '#7d47eb',
+      G: '#f5c84c',
+      W: '#fffbe0',
+      E: '#6be5ff',
+    },
+  },
+  eclipse_vampire: {
+    size: 24,
+    frames: [ECLIPSE_VAMPIRE_24_F0, ECLIPSE_VAMPIRE_24_F1],
+    palette: {
+      o: '#0e0714',
+      D: '#22152e',
+      V: '#7d2466',
+      P: '#f2e6f0',
+      E: '#ff3b5c',
+      G: '#f2c144',
+      W: '#fff9e6',
+    },
+  },
+  astral_colossus: {
+    size: 24,
+    frames: [ASTRAL_COLOSSUS_24_F0, ASTRAL_COLOSSUS_24_F1],
+    palette: {
+      o: '#0b0914',
+      D: '#27213d',
+      H: '#4e4278',
+      G: '#f5c449',
+      W: '#fffce0',
+    },
+  },
+  miniboss_twin_warden: {
+    size: 24,
+    frames: [MINIBOSS_TWIN_WARDEN_24_F0, MINIBOSS_TWIN_WARDEN_24_F1],
+    palette: {
+      o: '#0a0714',
+      D: '#211936',
+      V: '#9d5cf7',
+      G: '#f5c449',
+      W: '#fffbe0',
+      E: '#ff4d6d',
+    },
+    isMiniBoss: true,
+  },
 };
 
 // ============================================================================
-// 5. NPC SPRITES (ALL 9 CANONICAL NpcId, 2-FRAME IDLE ANIMATED)
+// 5. NPC SPRITES (ALL 12 CANONICAL NpcId, 2-FRAME IDLE ANIMATED, 24x24 CC!)
 // ============================================================================
 
 const FAIRY_F0: PixelGrid = [
@@ -3031,42 +5109,61 @@ const MERCHANT_F1: PixelGrid = [
   '................',
 ];
 
-const PRINCESS_F0: PixelGrid = [
-  '.....oGGGGoo....',
-  '....oYYYYYYYo...',
-  '...oYYPPPPPPYo..',
-  '...oYPPEPPPEYo..',
-  '...oYYPPPPPPYo..',
-  '...oYYWWWWWWYo..',
-  '..oRYWWGGGGYRo..',
-  '..oRWWWWWWWWRo..',
-  '..oRRWWWWWWWRo..',
-  '..oRRRGGGGGRRo..',
-  '..oRRWWWWWWWRo..',
-  '..oRRWWWWWWWRo..',
-  '..oRRRRRRRRRRo..',
-  '...oooooooooo...',
-  '................',
-  '................',
+// Bespoke 24x24 CC (微光守护者) Sprite matching her portrait:
+// Flowing long dark chestnut wavy hair, fair porcelain face with gentle eyes,
+// lush fluffy champagne-ivory fur collar & winter cape, warm golden micro-embers!
+const CC_24_F0: PixelGrid = [
+  '........................',
+  '.........oooooo.........',
+  '.......ooHHhhHHoo.......',
+  '......oHHhHHHHhaHo......',
+  '.....oHHhPPPPPPhaHo.....',
+  '.....oHhPPPPPPPPaHo.....',
+  '....oHHhPEPPPPPEhaHo....',
+  '....oHHhPbPPPPbPhaHo....',
+  '....oHHhPPPbbPPPhaHo....',
+  '...oHHhWWoPPPPoWWhaHo...',
+  '..oHHhWWWWCCCCWWWWhaHo..',
+  '..oHhWWcCWCCCCWCcWWaHo..',
+  '..oHWWcHHWCCCCWHHcWWHo..',
+  '..oWWcHHhWCCCCWhHHcWWo..',
+  '.oWWccHhhWCCCCWhhHccWWo.',
+  '.oWWcCHhWWCCCCWWhHCcWWo.',
+  '..oCcCHhWCCCCCCWhHCcCo..',
+  '..oCCcHWCCCCCCCCWHcCCo..',
+  '..oCCCcWCCCCCCCCWcCCCo..',
+  '...oCCcCCCCCCCCCCcCCo...',
+  '...oDDcCCCCCCCCCCcDDo...',
+  '....ooDDoo....ooDDoo....',
+  '.....oooo......oooo.....',
+  '..G..................G..',
 ];
 
-const PRINCESS_F1: PixelGrid = [
-  '..W..oGGGGoo..W.',
-  '....oYYYYYYYo...',
-  '...oYYPPPPPPYo..',
-  '...oYPPEPPPEYo..',
-  '...oYYPPPPPPYo..',
-  '...oYYWWWWWWYo..',
-  '..oRYWWGGGGYRo..',
-  '..oRWWWWWWWWRo..',
-  '..oRRWWWWWWWRo..',
-  '..oRRRGGGGGRRo..',
-  '..oRRWWWWWWWRo..',
-  '..oRRWWWWWWWRo..',
-  '..oRRRRRRRRRRo..',
-  '...oooooooooo...',
-  '................',
-  '................',
+const CC_24_F1: PixelGrid = [
+  '...G................G...',
+  '.........oooooo.........',
+  '.......ooHHhhHHoo.......',
+  '......oHHhHHHHhaHo......',
+  '.....oHHhPPPPPPhaHo.....',
+  '.....oHhPPPPPPPPaHo.....',
+  '....oHHhPEPPPPPEhaHo....',
+  '....oHHhPbPPPPbPhaHo....',
+  '....oHHhPPPbbPPPhaHo....',
+  '...oHHhWWoPPPPoWWhaHo...',
+  '..oHHhWWWWCCCCWWWWhaHo..',
+  '..oHhWWcCWCCCCWCcWWaHo..',
+  '.oHHWWcHHWCCCCWHHcWWHHo.',
+  '.oHWWcHHhWCCCCWhHHcWWHo.',
+  '.oWWccHhhWCCCCWhhHccWWo.',
+  '.oWWcCHhWWCCCCWWhHCcWWo.',
+  '..oCcCHhWCCCCCCWhHCcCo..',
+  '..oCCcHWCCCCCCCCWHcCCo..',
+  '..oCCCcWCCCCCCCCWcCCCo..',
+  '...oCCcCCCCCCCCCCcCCo...',
+  '...oDDcCCCCCCCCCCcDDo...',
+  '....ooDDoo....ooDDoo....',
+  '.....oooo......oooo.....',
+  '......G..........G......',
 ];
 
 const KNIGHT_SPIRIT_F0: PixelGrid = [
@@ -3134,13 +5231,37 @@ export const NPC_SPRITES: Record<NpcId, SpriteDefinition> = {
   npc_altar_2: {
     frames: [ALTAR_F0, ALTAR_F1],
     palette: {
-      o: '#120d14',
-      S: '#3d3645',
-      h: '#6c627a',
-      D: '#211c26',
-      G: '#ebb238',
-      F: '#45e0d3',
-      W: '#d9fffb',
+      o: '#0c1410',
+      S: '#2f4539',
+      h: '#567d68',
+      D: '#1a2921',
+      G: '#d9b54a',
+      F: '#34e89a',
+      W: '#d9ffed',
+    },
+  },
+  npc_altar_3: {
+    frames: [ALTAR_F0, ALTAR_F1],
+    palette: {
+      o: '#0c1524',
+      S: '#385d85',
+      h: '#7eb9e8',
+      D: '#1d3654',
+      G: '#b8e4ff',
+      F: '#5ce3ff',
+      W: '#f0fdff',
+    },
+  },
+  npc_altar_4: {
+    frames: [ALTAR_F0, ALTAR_F1],
+    palette: {
+      o: '#170a09',
+      S: '#422929',
+      h: '#784842',
+      D: '#241414',
+      G: '#f2b838',
+      F: '#ff521c',
+      W: '#fff2a6',
     },
   },
   npc_elder_1: {
@@ -3173,6 +5294,21 @@ export const NPC_SPRITES: Record<NpcId, SpriteDefinition> = {
       T: '#8ca1ba',
     },
   },
+  npc_elder_3: {
+    frames: [ELDER_F0, ELDER_F1],
+    palette: {
+      o: '#100a1c',
+      H: '#f0e8ff',
+      P: '#f5d4bc',
+      E: '#5c3c94',
+      W: '#fffce8',
+      R: '#4a2b7d',
+      L: '#8a5fd1',
+      G: '#f5c84c',
+      D: '#251442',
+      T: '#d9ab38',
+    },
+  },
   npc_scholar: {
     frames: [SCHOLAR_F0, SCHOLAR_F1],
     palette: {
@@ -3202,15 +5338,21 @@ export const NPC_SPRITES: Record<NpcId, SpriteDefinition> = {
     },
   },
   npc_princess: {
-    frames: [PRINCESS_F0, PRINCESS_F1],
+    size: 24,
+    frames: [CC_24_F0, CC_24_F1],
     palette: {
-      o: '#1f1216',
-      G: '#f5c84c',
-      Y: '#f0b84d',
-      P: '#ffe0c7',
-      E: '#355c8a',
-      W: '#fff7f0',
-      R: '#c9384a',
+      o: '#241512',
+      H: '#3d231c',
+      h: '#693e2e',
+      a: '#a86e48',
+      P: '#ffe5d6',
+      b: '#f2a89b',
+      E: '#2e1915',
+      W: '#fffbf2',
+      C: '#efe3cf',
+      c: '#cfc0a8',
+      D: '#9e8d77',
+      G: '#ffd466',
     },
   },
   npc_knight_spirit: {
@@ -4604,16 +6746,8 @@ export function getHeroGearTier(
   sword: ItemId | null | undefined,
   shield: ItemId | null | undefined
 ): number {
-  const rank = (id: ItemId | null | undefined): number => {
-    if (!id) return 0;
-    if (id.endsWith('_ember')) return 5;
-    if (id.endsWith('_holy')) return 4;
-    if (id.endsWith('_knight')) return 3;
-    if (id.endsWith('_silver')) return 2;
-    if (id.endsWith('_iron')) return 1;
-    return 0;
-  };
-  return Math.max(rank(sword), rank(shield));
+  const maxTier = Math.max(getEquipTier(sword), getEquipTier(shield));
+  return mapEquipTierToRank(maxTier);
 }
 
 // ============================================================================
@@ -4631,6 +6765,11 @@ export const TILE_SPRITE_IDS: readonly BaseTileType[] = [
   'door_blue',
   'door_red',
   'door_special',
+  'door_gate',
+  'plate',
+  'plate_active',
+  'terrain_frost',
+  'terrain_lava',
   'stairs_up',
   'stairs_down',
   'torch_wall',
@@ -4732,7 +6871,7 @@ export class SpriteAtlas {
       };
     }
 
-    // Monsters (16x16 standard mobs, 24x24 Bosses & Act 2/3 Elites)
+    // Monsters (16x16 standard mobs, 24x24 Bosses, MiniBosses & Act 2-5 Elites)
     if (key in MONSTER_SPRITES) {
       const def = MONSTER_SPRITES[key as MonsterId];
       return {
@@ -4752,7 +6891,7 @@ export class SpriteAtlas {
       };
     }
 
-    // NPCs
+    // NPCs (incl. bespoke 24x24 CC sprite)
     if (key in NPC_SPRITES) {
       const def = NPC_SPRITES[key as NpcId];
       return {
@@ -4817,6 +6956,36 @@ export class SpriteAtlas {
         return {
           grid: frame === 0 ? DOOR_SPECIAL_F0 : DOOR_SPECIAL_F1,
           palette: DOOR_SPECIAL_PALETTE,
+          size: SPRITE_SIZE,
+        };
+      case 'door_gate':
+        return {
+          grid: frame === 0 ? DOOR_GATE_F0 : DOOR_GATE_F1,
+          palette: DOOR_GATE_PALETTE,
+          size: SPRITE_SIZE,
+        };
+      case 'plate':
+        return {
+          grid: frame === 0 ? PLATE_F0 : PLATE_F1,
+          palette: PLATE_PALETTE,
+          size: SPRITE_SIZE,
+        };
+      case 'plate_active':
+        return {
+          grid: frame === 0 ? PLATE_ACTIVE_F0 : PLATE_ACTIVE_F1,
+          palette: PLATE_ACTIVE_PALETTE,
+          size: SPRITE_SIZE,
+        };
+      case 'terrain_frost':
+        return {
+          grid: frame === 0 ? TERRAIN_FROST_F0 : TERRAIN_FROST_F1,
+          palette: TERRAIN_FROST_PALETTE,
+          size: SPRITE_SIZE,
+        };
+      case 'terrain_lava':
+        return {
+          grid: frame === 0 ? TERRAIN_LAVA_F0 : TERRAIN_LAVA_F1,
+          palette: TERRAIN_LAVA_PALETTE,
           size: SPRITE_SIZE,
         };
       case 'stairs_up':
@@ -4921,6 +7090,13 @@ export class SpriteAtlas {
   public isBossSprite(monsterId: string): boolean {
     if (monsterId in MONSTER_SPRITES) {
       return Boolean(MONSTER_SPRITES[monsterId as MonsterId].isBoss);
+    }
+    return false;
+  }
+
+  public isMiniBossSprite(monsterId: string): boolean {
+    if (monsterId in MONSTER_SPRITES) {
+      return Boolean(MONSTER_SPRITES[monsterId as MonsterId].isMiniBoss);
     }
     return false;
   }

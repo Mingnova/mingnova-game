@@ -1,18 +1,24 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Responsive HUD & Mobile Touch Deck Controller
- * Manages desktop side status slate (with 3-Class identity + 6-Stage Hero Ascension Card),
- * mobile top status strip, independent SFX/BGM controls, D-pad hold-repeat, status log bar,
+ * 《微光魔塔》(Tower of Ember) — Responsive HUD & Mobile Touch Deck Controller (v4 · 50F × 17×17)
+ * Manages desktop side status slate (Difficulty, 3-Class identity, 6-Stage Hero Ascension,
+ * 6 tools incl. Bomb & Symmetric Warp Feather, 3 Relics/Charms, Camera View Toggle, SFX/BGM),
+ * mobile top status strip, 4×2 mobile touch deck, D-pad hold-repeat, status log bar,
  * floor banner, dramatic non-blocking Ascension Banner, and distant-monster inspect toast.
  */
 
 import {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
   computeHeroLevel,
-  getHeroClassDef,
+  getDifficultyDef,
+  getEffectiveClassNumbers,
+  getEffectiveMonster,
+  getEffectiveRankPostKillHeal,
   getNextHeroRankProgress,
   type ActTheme,
   type CombatPreview,
   type CombatSeverity,
+  type DifficultyMode,
   type Direction,
   type GameState,
   type HeroClassId,
@@ -38,8 +44,13 @@ export interface HudActions {
   onOpenTeleporter: () => void;
   onUsePickaxe: () => void;
   onUseHolyWater: () => void;
+  onUseBomb: () => void;
+  onUseWarpFeather: () => void;
+  onWarpHoverStart: () => void;
+  onWarpHoverEnd: () => void;
   onUndo: () => void;
   onOpenSave: () => void;
+  onToggleViewMode: () => void;
   onToggleDamageOverlay: () => void;
   onToggleSound: () => void;
   onToggleBgm: () => void;
@@ -50,15 +61,19 @@ export interface HudRenderOptions {
   showDamage: boolean;
   muted: boolean;
   bgmMuted: boolean;
+  viewMode: 'follow' | 'overview';
+  warpArmed: boolean;
   holyWaterHeal: number;
 }
 
 export type StatusTone = 'info' | 'good' | 'warn' | 'danger';
 
 const ACT_LABELS: Record<ActTheme, { full: string; short: string }> = {
-  act1: { full: '第一幕 · 地牢石窟', short: '第一幕' },
-  act2: { full: '第二幕 · 诅咒回廊', short: '第二幕' },
-  act3: { full: '第三幕 · 黑曜圣殿', short: '第三幕' },
+  act1: { full: '第一幕 · 青苔石窟', short: '一幕' },
+  act2: { full: '第二幕 · 翡翠古墓', short: '二幕' },
+  act3: { full: '第三幕 · 寒霜冰宫', short: '三幕' },
+  act4: { full: '第四幕 · 熔岩炼狱', short: '四幕' },
+  act5: { full: '第五幕 · 星渊圣殿', short: '五幕' },
 };
 
 const RANK_TIER_LABELS: Record<HeroRank, string> = {
@@ -72,10 +87,12 @@ const RANK_TIER_LABELS: Record<HeroRank, string> = {
 
 const GEAR_TIER_LABELS: Record<number, string> = {
   1: '铁装',
-  2: '银装',
-  3: '骑士装',
-  4: '圣光装',
-  5: '终焉装',
+  2: '精钢装',
+  3: '银装',
+  4: '寒霜装',
+  5: '熔岩装',
+  6: '圣光装',
+  7: '终焉装',
 };
 
 function getEl<T extends HTMLElement>(id: string): T | null {
@@ -122,6 +139,7 @@ export class HudController {
 
   // Cached Desktop DOM references
   private readonly appEl = getEl<HTMLElement>('app');
+  private readonly hudDifficultyBadge = getEl<HTMLElement>('hud-difficulty-badge');
   private readonly hudFloor = getEl<HTMLElement>('hud-floor');
   private readonly hudFloorName = getEl<HTMLElement>('hud-floor-name');
   private readonly hudAct = getEl<HTMLElement>('hud-act');
@@ -160,13 +178,24 @@ export class HudController {
   private readonly btnTeleporter = getEl<HTMLButtonElement>('btn-teleporter');
   private readonly btnPickaxe = getEl<HTMLButtonElement>('btn-pickaxe');
   private readonly btnWater = getEl<HTMLButtonElement>('btn-holy-water');
+  private readonly btnBomb = getEl<HTMLButtonElement>('btn-bomb');
+  private readonly btnWarp = getEl<HTMLButtonElement>('btn-warp');
   private readonly hudPickaxeCount = getEl<HTMLElement>('hud-pickaxe-count');
   private readonly hudWaterCount = getEl<HTMLElement>('hud-water-count');
+  private readonly hudBombCount = getEl<HTMLElement>('hud-bomb-count');
+  private readonly hudWarpCount = getEl<HTMLElement>('hud-warp-count');
+
   private readonly hudRelicCross = getEl<HTMLElement>('hud-relic-cross');
   private readonly hudCrossStatus = getEl<HTMLElement>('hud-cross-status');
+  private readonly hudCharmFrost = getEl<HTMLElement>('hud-charm-frost');
+  private readonly hudCharmFrostStatus = getEl<HTMLElement>('hud-charm-frost-status');
+  private readonly hudCharmFlame = getEl<HTMLElement>('hud-charm-flame');
+  private readonly hudCharmFlameStatus = getEl<HTMLElement>('hud-charm-flame-status');
 
   private readonly btnUndo = getEl<HTMLButtonElement>('btn-undo');
   private readonly btnSave = getEl<HTMLButtonElement>('btn-save');
+  private readonly btnViewMode = getEl<HTMLButtonElement>('btn-view-mode');
+  private readonly hudViewLabel = getEl<HTMLElement>('hud-view-label');
   private readonly btnDmgToggle = getEl<HTMLButtonElement>('btn-dmg-toggle');
   private readonly btnSound = getEl<HTMLButtonElement>('btn-sound');
   private readonly hudSoundLabel = getEl<HTMLElement>('hud-sound-label');
@@ -183,6 +212,9 @@ export class HudController {
   private readonly mobileFloorName = getEl<HTMLElement>('mobile-floor-name');
   private readonly mobileAct = getEl<HTMLElement>('mobile-act');
   private readonly mobileCrossBadge = getEl<HTMLElement>('mobile-cross-badge');
+  private readonly mobileFrostBadge = getEl<HTMLElement>('mobile-frost-badge');
+  private readonly mobileFlameBadge = getEl<HTMLElement>('mobile-flame-badge');
+  private readonly btnMobileView = getEl<HTMLButtonElement>('btn-mobile-view');
   private readonly btnMobileDmg = getEl<HTMLButtonElement>('btn-mobile-dmg');
   private readonly btnMobileBgm = getEl<HTMLButtonElement>('btn-mobile-bgm');
   private readonly btnMobileSound = getEl<HTMLButtonElement>('btn-mobile-sound');
@@ -208,6 +240,8 @@ export class HudController {
   private readonly mobileSecretsText = getEl<HTMLElement>('mobile-secrets-text');
   private readonly mobileWaterCount = getEl<HTMLElement>('mobile-water-count');
   private readonly mobilePickaxeCount = getEl<HTMLElement>('mobile-pickaxe-count');
+  private readonly mobileBombCount = getEl<HTMLElement>('mobile-bomb-count');
+  private readonly mobileWarpCount = getEl<HTMLElement>('mobile-warp-count');
 
   private readonly btnMBook = getEl<HTMLButtonElement>('btn-m-book');
   private readonly btnMTeleport = getEl<HTMLButtonElement>('btn-m-teleport');
@@ -215,6 +249,8 @@ export class HudController {
   private readonly btnMWater = getEl<HTMLButtonElement>('btn-m-water');
   private readonly btnMPickaxe = getEl<HTMLButtonElement>('btn-m-pickaxe');
   private readonly btnMSave = getEl<HTMLButtonElement>('btn-m-save');
+  private readonly btnMobileBomb = getEl<HTMLButtonElement>('btn-mobile-bomb');
+  private readonly btnMobileWarp = getEl<HTMLButtonElement>('btn-mobile-warp');
 
   // Floor banner, Ascension banner & inspect toast
   private readonly floorBanner = getEl<HTMLElement>('floor-banner');
@@ -257,7 +293,11 @@ export class HudController {
     this.setImgSrc('hud-icon-teleporter', this.sprites.item('teleporter'));
     this.setImgSrc('hud-icon-pickaxe', this.sprites.item('pickaxe'));
     this.setImgSrc('hud-icon-water', this.sprites.item('holy_water'));
+    this.setImgSrc('hud-icon-bomb', this.sprites.item('bomb'));
+    this.setImgSrc('hud-icon-warp', this.sprites.item('warp_feather'));
     this.setImgSrc('hud-icon-cross', this.sprites.item('silver_cross'));
+    this.setImgSrc('hud-icon-charm-frost', this.sprites.item('charm_frost'));
+    this.setImgSrc('hud-icon-charm-flame', this.sprites.item('charm_flame'));
   }
 
   private setImgSrc(id: string, url: string): void {
@@ -272,8 +312,13 @@ export class HudController {
     this.btnTeleporter?.addEventListener('click', () => this.actions.onOpenTeleporter());
     this.btnPickaxe?.addEventListener('click', () => this.actions.onUsePickaxe());
     this.btnWater?.addEventListener('click', () => this.actions.onUseHolyWater());
+    this.btnBomb?.addEventListener('click', () => this.actions.onUseBomb());
+    this.btnWarp?.addEventListener('click', () => this.actions.onUseWarpFeather());
+    this.btnWarp?.addEventListener('pointerenter', () => this.actions.onWarpHoverStart());
+    this.btnWarp?.addEventListener('pointerleave', () => this.actions.onWarpHoverEnd());
     this.btnUndo?.addEventListener('click', () => this.actions.onUndo());
     this.btnSave?.addEventListener('click', () => this.actions.onOpenSave());
+    this.btnViewMode?.addEventListener('click', () => this.actions.onToggleViewMode());
     this.btnDmgToggle?.addEventListener('click', () => this.actions.onToggleDamageOverlay());
     this.btnSound?.addEventListener('click', () => this.actions.onToggleSound());
     this.btnBgm?.addEventListener('click', () => this.actions.onToggleBgm());
@@ -285,6 +330,9 @@ export class HudController {
     this.btnMWater?.addEventListener('click', () => this.actions.onUseHolyWater());
     this.btnMPickaxe?.addEventListener('click', () => this.actions.onUsePickaxe());
     this.btnMSave?.addEventListener('click', () => this.actions.onOpenSave());
+    this.btnMobileBomb?.addEventListener('click', () => this.actions.onUseBomb());
+    this.btnMobileWarp?.addEventListener('click', () => this.actions.onUseWarpFeather());
+    this.btnMobileView?.addEventListener('click', () => this.actions.onToggleViewMode());
     this.btnMobileDmg?.addEventListener('click', () => this.actions.onToggleDamageOverlay());
     this.btnMobileBgm?.addEventListener('click', () => this.actions.onToggleBgm());
     this.btnMobileSound?.addEventListener('click', () => this.actions.onToggleSound());
@@ -340,9 +388,18 @@ export class HudController {
     const theme: ActTheme = floorData?.theme ?? 'act1';
     const floorTitle = floorData?.title ?? `第 ${state.floor} 层`;
     const actText = ACT_LABELS[theme] ?? ACT_LABELS.act1;
+    const difficulty: DifficultyMode = state.difficulty ?? DEFAULT_DIFFICULTY;
+    const diffDef = getDifficultyDef(difficulty);
 
     if (this.appEl) {
       this.appEl.dataset.act = theme;
+    }
+
+    if (this.hudDifficultyBadge) {
+      this.hudDifficultyBadge.textContent =
+        difficulty === 'classic' ? `⚔ ${diffDef.name}` : `🕯 ${diffDef.name}`;
+      this.hudDifficultyBadge.dataset.difficulty = difficulty;
+      this.hudDifficultyBadge.title = `${diffDef.name}：${diffDef.tagline}`;
     }
 
     // Floor & Act plaques
@@ -354,9 +411,9 @@ export class HudController {
     if (this.mobileFloorName) this.mobileFloorName.textContent = floorTitle;
     if (this.mobileAct) this.mobileAct.textContent = actText.short;
 
-    // Hero Class + 6-Stage Hero Ascension & Explicit Level
+    // Hero Class + Difficulty-Scaled Perks + 6-Stage Hero Ascension & Explicit Level
     const heroClass: HeroClassId = state.player.heroClass ?? DEFAULT_HERO_CLASS;
-    const classDef = getHeroClassDef(heroClass);
+    const classDef = getEffectiveClassNumbers(heroClass, difficulty);
     const progress = getNextHeroRankProgress(state.player);
     const rank = progress.currentRank;
     const rankDef = progress.currentRankDef;
@@ -399,9 +456,10 @@ export class HudController {
     if (this.hudHeroRankTitle) this.hudHeroRankTitle.textContent = rankDef.title;
     if (this.mobileHeroRankTitle) this.mobileHeroRankTitle.textContent = rankDef.title;
 
-    // Active Class + Rank Perks chips
+    // Active Class + Rank Perks chips (scaled to active DifficultyMode!)
     const totalPhysReduce = rankDef.physDmgReduce + classDef.extraPhysReduce;
-    const effectiveRankHeal = Math.round(rankDef.postKillHeal * classDef.postKillHealMult);
+    const baseRankHeal = getEffectiveRankPostKillHeal(rank, difficulty);
+    const effectiveRankHeal = Math.round(baseRankHeal * classDef.postKillHealMult);
 
     if (this.hudRankPerks) {
       this.hudRankPerks.innerHTML = '';
@@ -534,11 +592,13 @@ export class HudController {
     if (this.mobileKeyBlue) this.mobileKeyBlue.textContent = String(blue);
     if (this.mobileKeyRed) this.mobileKeyRed.textContent = String(red);
 
-    // Special tools & counts
+    // Special tools & counts (Book, Teleporter, Pickaxe, Holy Water, Bomb, Warp Feather)
     const hasBook = state.player.hasMonsterBook;
     const hasTp = state.player.hasTeleporter;
     const pickaxes = state.player.pickaxes;
     const holyWaters = state.player.holyWaters;
+    const bombs = state.player.bombs ?? 0;
+    const warpFeathers = state.player.warpFeathers ?? 0;
 
     if (this.btnBook) this.btnBook.disabled = !hasBook;
     if (this.btnTeleporter) this.btnTeleporter.disabled = !hasTp;
@@ -547,8 +607,16 @@ export class HudController {
       this.btnWater.disabled = holyWaters <= 0;
       this.btnWater.title = `饮用生命圣水：立即恢复 +${options.holyWaterHeal.toLocaleString()} 生命 (H)`;
     }
+    if (this.btnBomb) this.btnBomb.disabled = bombs <= 0;
+    if (this.btnWarp) {
+      this.btnWarp.disabled = warpFeathers <= 0;
+      this.btnWarp.classList.toggle('warp-armed', options.warpArmed && warpFeathers > 0);
+    }
+
     if (this.hudPickaxeCount) this.hudPickaxeCount.textContent = String(pickaxes);
     if (this.hudWaterCount) this.hudWaterCount.textContent = String(holyWaters);
+    if (this.hudBombCount) this.hudBombCount.textContent = String(bombs);
+    if (this.hudWarpCount) this.hudWarpCount.textContent = String(warpFeathers);
 
     if (this.btnMBook) this.btnMBook.disabled = !hasBook;
     if (this.btnMTeleport) this.btnMTeleport.disabled = !hasTp;
@@ -557,26 +625,52 @@ export class HudController {
       this.btnMWater.disabled = holyWaters <= 0;
       this.btnMWater.title = `饮用圣水 +${options.holyWaterHeal.toLocaleString()} HP`;
     }
+    if (this.btnMobileBomb) this.btnMobileBomb.disabled = bombs <= 0;
+    if (this.btnMobileWarp) {
+      this.btnMobileWarp.disabled = warpFeathers <= 0;
+      this.btnMobileWarp.classList.toggle('warp-armed', options.warpArmed && warpFeathers > 0);
+    }
     if (this.mobilePickaxeCount) this.mobilePickaxeCount.textContent = String(pickaxes);
     if (this.mobileWaterCount) this.mobileWaterCount.textContent = String(holyWaters);
+    if (this.mobileBombCount) this.mobileBombCount.textContent = String(bombs);
+    if (this.mobileWarpCount) this.mobileWarpCount.textContent = String(warpFeathers);
 
-    // Silver Cross relic status
+    // 3 Relics & Charms (Silver Cross, Frost Charm, Flame Charm)
     if (this.hudRelicCross && this.hudCrossStatus) {
-      if (state.player.hasSilverCross) {
-        this.hudRelicCross.classList.remove('locked');
-        this.hudCrossStatus.textContent = '亡灵/恶魔 2×';
-      } else {
-        this.hudRelicCross.classList.add('locked');
-        this.hudCrossStatus.textContent = '未获取';
-      }
+      this.hudRelicCross.classList.toggle('locked', !state.player.hasSilverCross);
+      this.hudCrossStatus.textContent = state.player.hasSilverCross ? '2×' : '×';
+    }
+    if (this.hudCharmFrost && this.hudCharmFrostStatus) {
+      this.hudCharmFrost.classList.toggle('locked', !state.player.hasFrostCharm);
+      this.hudCharmFrostStatus.textContent = state.player.hasFrostCharm ? '免' : '×';
+    }
+    if (this.hudCharmFlame && this.hudCharmFlameStatus) {
+      this.hudCharmFlame.classList.toggle('locked', !state.player.hasFlameCharm);
+      this.hudCharmFlameStatus.textContent = state.player.hasFlameCharm ? '免' : '×';
     }
     if (this.mobileCrossBadge) {
       this.mobileCrossBadge.classList.toggle('hidden', !state.player.hasSilverCross);
     }
+    if (this.mobileFrostBadge) {
+      this.mobileFrostBadge.classList.toggle('hidden', !state.player.hasFrostCharm);
+    }
+    if (this.mobileFlameBadge) {
+      this.mobileFlameBadge.classList.toggle('hidden', !state.player.hasFlameCharm);
+    }
 
-    // Utility controls (Undo, Damage Overlay, Independent SFX & BGM toggles)
+    // Utility controls (Undo, Save, View Mode, Damage Overlay, Independent SFX & BGM toggles)
     if (this.btnUndo) this.btnUndo.disabled = !options.canUndo;
     if (this.btnMUndo) this.btnMUndo.disabled = !options.canUndo;
+
+    const isOverview = options.viewMode === 'overview';
+    if (this.hudViewLabel) {
+      this.hudViewLabel.textContent = isOverview ? '🔍 跟随' : '🔭 全局';
+    }
+    this.btnViewMode?.classList.toggle('active', isOverview);
+    if (this.btnMobileView) {
+      this.btnMobileView.textContent = isOverview ? '🔍' : '🔭';
+      this.btnMobileView.classList.toggle('active', isOverview);
+    }
 
     this.btnDmgToggle?.classList.toggle('active', options.showDamage);
     this.btnMobileDmg?.classList.toggle('active', options.showDamage);
@@ -621,7 +715,10 @@ export class HudController {
     }
   }
 
-  public showAscensionBanner(rankDef: HeroRankDef): void {
+  public showAscensionBanner(
+    rankDef: HeroRankDef,
+    difficulty: DifficultyMode = DEFAULT_DIFFICULTY
+  ): void {
     if (
       !this.ascensionBanner ||
       !this.ascensionTitle ||
@@ -660,8 +757,9 @@ export class HudController {
     if (rankDef.physDmgReduce > 0) {
       this.ascensionPerks.appendChild(buildPerkChip(`物理减伤 -${rankDef.physDmgReduce}`, 'def'));
     }
-    if (rankDef.postKillHeal > 0) {
-      this.ascensionPerks.appendChild(buildPerkChip(`战后回血 +${rankDef.postKillHeal}HP`, 'heal'));
+    const postKillHeal = getEffectiveRankPostKillHeal(rankDef.rank, difficulty);
+    if (postKillHeal > 0) {
+      this.ascensionPerks.appendChild(buildPerkChip(`战后回血 +${postKillHeal}HP`, 'heal'));
     }
 
     this.ascensionBanner.classList.add('hidden');
@@ -760,22 +858,26 @@ export class HudController {
       return;
     }
 
+    const eff = getEffectiveMonster(monster, preview.difficulty);
     this.inspectSprite.src = this.sprites.monster(monster.id);
     this.inspectName.textContent = monster.name;
 
     this.inspectDmg.textContent = formatDamageLabel(preview);
     this.inspectDmg.className = `dmg-pill tabular ${severityToClass(preview.severity)}`;
 
-    const classExtras: string[] = [];
-    if (preview.hasFirstHitBurst) classExtras.push(`居合首击 ${preview.firstHitDamage}`);
-    if (preview.magicMitigated > 0) classExtras.push(`魔抗 -${preview.magicMitigated}`);
+    const extras: string[] = [];
+    if (preview.hasFirstHitBurst) extras.push(`居合首击 ${preview.firstHitDamage}`);
+    if (preview.thornsDamage > 0) extras.push(`反伤 -${preview.thornsDamage}`);
+    if (preview.isArmorPierce) extras.push('破甲50%防');
+    if (eff.auraDamage && eff.auraDamage > 0) extras.push(`领域 -${eff.auraDamage}`);
+    if (preview.magicMitigated > 0) extras.push(`魔抗 -${preview.magicMitigated}`);
     if (preview.canWin && preview.killLeechHeal > 0) {
-      classExtras.push(`斩杀吸血 +${preview.killLeechHeal}`);
+      extras.push(`斩杀吸血 +${preview.killLeechHeal}`);
     }
-    const extraPrefix = classExtras.length > 0 ? ` · ${classExtras.join(' · ')}` : '';
+    const extraPrefix = extras.length > 0 ? ` · ${extras.join(' · ')}` : '';
 
     this.inspectStats.textContent =
-      `生命 ${monster.hp} · 攻 ${monster.atk} · 防 ${monster.def} · 金 ${monster.gold} · 经 ${monster.exp}${extraPrefix}`;
+      `生命 ${eff.hp} · 攻 ${eff.atk} · 防 ${eff.def} · 金 ${eff.gold} · 经 ${eff.exp}${extraPrefix}`;
 
     const healSuffix =
       preview.canWin && preview.postKillHeal > 0
@@ -790,7 +892,11 @@ export class HudController {
     } else if (preview.nextAtkThreshold) {
       tip = `临界提示：再 +${preview.nextAtkThreshold.needAtk} 攻可少打 1 回合，省 ${preview.nextAtkThreshold.savedHp} 血${healSuffix}`;
     } else if (preview.nextDefThreshold) {
-      const defKind = monster.traits.includes('magic') ? '魔抗提示' : '减伤提示';
+      const defKind = monster.traits.includes('magic')
+        ? '魔抗提示'
+        : preview.isArmorPierce
+          ? '破甲减伤'
+          : '减伤提示';
       tip = `${defKind}：再 +${preview.nextDefThreshold.needDef} 防可省 ${preview.nextDefThreshold.savedHp} 血${healSuffix}`;
     } else if (preview.damage === 0) {
       tip = `已可无伤击杀，可直接上前迎战。${healSuffix}`;

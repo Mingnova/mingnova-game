@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
+  DIFFICULTY_DEFS,
+  DIFFICULTY_LIST,
   HERO_CLASSES,
   HERO_CLASS_LIST,
   HERO_RANKS,
@@ -11,17 +14,25 @@ import {
   computeHeroRank,
   formatDamageBadge,
   getCombatBlockedReason,
+  getDifficultyDef,
+  getEffectiveClassNumbers,
+  getEffectiveMonster,
+  getEffectiveRankPostKillHeal,
   getEquipTier,
   getHeroClassDef,
   getNextHeroRankProgress,
+  isValidDifficulty,
   isValidHeroClass,
+  mapEquipTierToRank,
   type CombatPlayerStats,
+  type DifficultyMode,
   type HeroClassId,
 } from '../src/core/combat';
 import { DEFAULT_INITIAL_PLAYER, GameEngine } from '../src/core/gameEngine';
 import {
   SaveManager,
   deserializeGameState,
+  isValidGameState,
   normalizeGameState,
   serializeGameState,
   type StorageLike,
@@ -29,17 +40,17 @@ import {
 import {
   GRID_SIZE,
   SAVE_VERSION,
+  TOTAL_FLOORS,
   type CellData,
   type FloorData,
   type GameContent,
   type HeroRank,
-  type ItemDef,
   type ItemId,
   type MonsterDef,
-  type MonsterId,
   type PlayerStats,
 } from '../src/core/types';
-import { GAME_CONTENT, MONSTERS } from '../src/data/floors';
+import { ITEMS } from '../src/data/items';
+import { MONSTERS } from '../src/data/monsters';
 import { SoundEngine, soundEngine, type BgmTrack } from '../src/render/audio';
 
 function makeMonster(overrides: Partial<MonsterDef> = {}): MonsterDef {
@@ -95,96 +106,58 @@ function createMemoryStorage(): StorageLike {
   };
 }
 
-function createTestItems(): Record<ItemId, ItemDef> {
-  const ids: ItemId[] = [
-    'key_yellow',
-    'key_blue',
-    'key_red',
-    'potion_red',
-    'potion_blue',
-    'potion_big',
-    'holy_water',
-    'gem_red',
-    'gem_blue',
-    'sword_iron',
-    'sword_silver',
-    'sword_knight',
-    'sword_holy',
-    'sword_ember',
-    'shield_iron',
-    'shield_silver',
-    'shield_knight',
-    'shield_holy',
-    'shield_ember',
-    'monster_book',
-    'teleporter',
-    'pickaxe',
-    'silver_cross',
-  ];
-  const items = {} as Record<ItemId, ItemDef>;
-  for (const id of ids) {
-    items[id] = { id, name: id, category: 'special', description: id };
-  }
-  items.key_yellow = { id: 'key_yellow', name: '黄钥匙', category: 'key', keyColor: 'yellow', keyAmount: 1, description: '' };
-  items.key_blue = { id: 'key_blue', name: '蓝钥匙', category: 'key', keyColor: 'blue', keyAmount: 1, description: '' };
-  items.key_red = { id: 'key_red', name: '红钥匙', category: 'key', keyColor: 'red', keyAmount: 1, description: '' };
-  items.potion_red = { id: 'potion_red', name: '小红瓶', category: 'potion', hp: 200, description: '' };
-  items.potion_blue = { id: 'potion_blue', name: '中蓝瓶', category: 'potion', hp: 500, description: '' };
-  items.potion_big = { id: 'potion_big', name: '大血瓶', category: 'potion', hp: 1000, description: '' };
-  items.gem_red = { id: 'gem_red', name: '红宝石', category: 'gem', atk: 3, description: '' };
-  items.gem_blue = { id: 'gem_blue', name: '蓝宝石', category: 'gem', def: 3, description: '' };
-  items.sword_iron = { id: 'sword_iron', name: '铁剑', category: 'sword', atk: 10, tier: 1, description: '' };
-  items.sword_silver = { id: 'sword_silver', name: '银剑', category: 'sword', atk: 25, tier: 2, description: '' };
-  items.sword_knight = { id: 'sword_knight', name: '骑士重剑', category: 'sword', atk: 50, tier: 3, description: '' };
-  items.sword_holy = { id: 'sword_holy', name: '圣光长剑', category: 'sword', atk: 85, tier: 4, description: '' };
-  items.sword_ember = { id: 'sword_ember', name: '终焉圣剑', category: 'sword', atk: 135, tier: 5, description: '' };
-  items.shield_iron = { id: 'shield_iron', name: '铁盾', category: 'shield', def: 10, tier: 1, description: '' };
-  items.shield_silver = { id: 'shield_silver', name: '银盾', category: 'shield', def: 25, tier: 2, description: '' };
-  items.shield_knight = { id: 'shield_knight', name: '骑士塔盾', category: 'shield', def: 50, tier: 3, description: '' };
-  items.shield_holy = { id: 'shield_holy', name: '圣光圆盾', category: 'shield', def: 85, tier: 4, description: '' };
-  items.shield_ember = { id: 'shield_ember', name: '神圣庇护', category: 'shield', def: 135, tier: 5, description: '' };
-  items.holy_water = { id: 'holy_water', name: '生命圣水', category: 'consumable', description: '' };
-  items.pickaxe = { id: 'pickaxe', name: '破墙镐', category: 'consumable', description: '' };
-  items.monster_book = { id: 'monster_book', name: '怪物手册', category: 'special', description: '' };
-  items.teleporter = { id: 'teleporter', name: '楼层传送器', category: 'special', description: '' };
-  items.silver_cross = { id: 'silver_cross', name: '圣银十字架', category: 'special', description: '' };
-  return items;
-}
+function createSandboxContent(
+  initialPlayer: Partial<PlayerStats> = {},
+): GameContent {
+  const g1 = createEmptyGrid();
+  // Start at (5, 5) on 17x17 sandbox floor
+  g1[5][6] = { tile: 'floor', monsterId: 'slime_green' };
+  g1[5][4] = { tile: 'floor', monsterId: 'obsidian_golem' }; // unbreakable fatal at low ATK
+  g1[4][5] = { tile: 'wall_cracked', secretId: 'f1_secret_1' };
+  g1[3][5] = { tile: 'floor', itemId: 'gem_red' };
+  g1[6][5] = { tile: 'wall_sealed' };
+  g1[7][5] = { tile: 'floor', itemId: 'silver_cross' };
+  g1[5][7] = { tile: 'door_yellow' };
+  g1[5][8] = { tile: 'stairs_up' };
+  g1[2][2] = { tile: 'floor', itemId: 'sword_iron' };
+  g1[2][3] = { tile: 'floor', itemId: 'sword_silver' };
+  g1[2][4] = { tile: 'floor', itemId: 'sword_iron' };
+  g1[2][5] = { tile: 'floor', itemId: 'teleporter' };
+  g1[2][6] = { tile: 'floor', itemId: 'pickaxe' };
+  g1[2][7] = { tile: 'floor', itemId: 'holy_water' };
+  g1[8][2] = { tile: 'floor', npcId: 'npc_altar_1' };
+  g1[8][4] = { tile: 'floor', npcId: 'npc_elder_1' };
+  g1[8][6] = { tile: 'floor', npcId: 'npc_princess' };
+  g1[8][8] = { tile: 'floor', monsterId: 'boss_skeleton_captain' };
+  g1[8][9] = {
+    tile: 'door_special',
+    gateFlag: 'defeated_boss_skeleton_captain',
+    gateHint: '击败骷髅统领后开启',
+  };
 
-function createTestMonsters(): Record<MonsterId, MonsterDef> {
-  const ids: MonsterId[] = [
-    'slime_green',
-    'slime_red',
-    'slime_black',
-    'bat_small',
-    'bat_big',
-    'skeleton',
-    'skeleton_soldier',
-    'mage_apprentice',
-    'orc_guard',
-    'boss_skeleton_captain',
-    'orc_warrior',
-    'skeleton_knight',
-    'dark_mage',
-    'shadow_assassin',
-    'vampire_bat',
-    'blood_acolyte',
-    'crimson_priest',
-    'dark_knight',
-    'boss_blood_lord',
-    'obsidian_golem',
-    'hell_hound',
-    'abyss_mage',
-    'dread_knight',
-    'crimson_vampire',
-    'boss_false_demon_king',
-    'abyss_warden',
-    'boss_primordial_shadow',
-  ];
-  const monsters = {} as Record<MonsterId, MonsterDef>;
-  for (const id of ids) {
-    monsters[id] = makeMonster({ id, name: id });
-  }
+  const g2 = createEmptyGrid();
+  g2[5][2] = { tile: 'stairs_down' };
+  g2[5][14] = { tile: 'stairs_up' };
+
+  const floor1: FloorData = {
+    floor: 1,
+    title: '测试一层',
+    theme: 'act1',
+    grid: g1,
+    downSpawn: { x: 5, y: 5 },
+    upSpawn: { x: 7, y: 5 },
+  };
+  const floor2: FloorData = {
+    floor: 2,
+    title: '测试二层',
+    theme: 'act2',
+    grid: g2,
+    downSpawn: { x: 3, y: 5 },
+    upSpawn: { x: 13, y: 5 },
+  };
+
+  // Clone canonical monsters & adjust slime_green/skeleton/boss_skeleton_captain where needed via overrides
+  const monsters = { ...MONSTERS };
   monsters.slime_green = makeMonster({
     id: 'slime_green',
     name: '绿史莱姆',
@@ -212,10 +185,12 @@ function createTestMonsters(): Record<MonsterId, MonsterDef> {
     def: 150,
     gold: 80,
     exp: 60,
+    traits: ['thorns'],
+    thornsRate: 0.2,
   });
   monsters.boss_skeleton_captain = makeMonster({
     id: 'boss_skeleton_captain',
-    name: '骷髅队长',
+    name: '骷髅统领',
     hp: 40,
     atk: 12,
     def: 2,
@@ -225,59 +200,11 @@ function createTestMonsters(): Record<MonsterId, MonsterDef> {
     tags: ['undead', 'boss'],
     onDefeatFlag: 'boss_1_cleared',
   });
-  return monsters;
-}
-
-function createSandboxContent(
-  initialPlayer: Partial<PlayerStats> = {},
-): GameContent {
-  const g1 = createEmptyGrid();
-  // Start at (5, 5)
-  g1[5][6] = { tile: 'floor', monsterId: 'slime_green' };
-  g1[5][4] = { tile: 'floor', monsterId: 'obsidian_golem' }; // unbreakable fatal
-  g1[4][5] = { tile: 'wall_cracked', secretId: 'f1_secret_1' };
-  g1[3][5] = { tile: 'floor', itemId: 'gem_red' };
-  g1[6][5] = { tile: 'wall_sealed' };
-  g1[7][5] = { tile: 'floor', itemId: 'silver_cross' };
-  g1[5][7] = { tile: 'door_yellow' };
-  g1[5][8] = { tile: 'stairs_up' };
-  g1[2][2] = { tile: 'floor', itemId: 'sword_iron' };
-  g1[2][3] = { tile: 'floor', itemId: 'sword_silver' };
-  g1[2][4] = { tile: 'floor', itemId: 'sword_iron' }; // weaker duplicate to test no downgrade
-  g1[2][5] = { tile: 'floor', itemId: 'teleporter' };
-  g1[2][6] = { tile: 'floor', itemId: 'pickaxe' };
-  g1[2][7] = { tile: 'floor', itemId: 'holy_water' };
-  g1[8][2] = { tile: 'floor', npcId: 'npc_altar_1' };
-  g1[8][4] = { tile: 'floor', npcId: 'npc_elder_1' };
-  g1[8][6] = { tile: 'floor', npcId: 'npc_princess' };
-  g1[8][8] = { tile: 'floor', monsterId: 'boss_skeleton_captain' };
-  g1[8][9] = { tile: 'door_special', gateFlag: 'defeated_boss_skeleton_captain', gateHint: '击败骷髅队长后开启' };
-
-  const g2 = createEmptyGrid();
-  g2[5][2] = { tile: 'stairs_down' };
-  g2[5][8] = { tile: 'stairs_up' };
-
-  const floor1: FloorData = {
-    floor: 1,
-    title: '测试一层',
-    theme: 'act1',
-    grid: g1,
-    downSpawn: { x: 5, y: 5 },
-    upSpawn: { x: 7, y: 5 },
-  };
-  const floor2: FloorData = {
-    floor: 2,
-    title: '测试二层',
-    theme: 'act1',
-    grid: g2,
-    downSpawn: { x: 3, y: 5 },
-    upSpawn: { x: 7, y: 5 },
-  };
 
   return {
     floors: [floor1, floor2],
-    monsters: createTestMonsters(),
-    items: createTestItems(),
+    monsters,
+    items: { ...ITEMS },
     shops: {
       altar_1: {
         id: 'altar_1',
@@ -290,9 +217,9 @@ function createSandboxContent(
         costStep: 20,
         options: [
           { id: 'hp', label: '生命 +400', hp: 400 },
-          { id: 'atk', label: '攻击 +2', atk: 2 },
-          { id: 'def', label: '防御 +2', def: 2 },
-          { id: 'mega_atk', label: '突破锋芒 +30', atk: 30 },
+          { id: 'atk', label: '攻击 +4', atk: 4 },
+          { id: 'def', label: '防御 +4', def: 4 },
+          { id: 'mega_atk', label: '突破锋芒 +35', atk: 35 },
         ],
       },
       elder_1: {
@@ -304,6 +231,8 @@ function createSandboxContent(
         pricing: 'fixed',
         options: [
           { id: 'atk5', label: '攻击 +5', cost: 30, atk: 5 },
+          { id: 'def5', label: '防御 +5', cost: 30, def: 5 },
+          { id: 'def1', label: '微防 +1', cost: 10, def: 1 },
           { id: 'limited_key', label: '蓝钥匙', cost: 20, keys: { blue: 1 }, maxPurchases: 1 },
         ],
       },
@@ -313,7 +242,7 @@ function createSandboxContent(
         id: 'ending_choice',
         npcId: 'npc_princess',
         floor: 1,
-        lines: [{ speaker: '公主', speakerNpcId: 'npc_princess', text: '做出抉择吧。' }],
+        lines: [{ speaker: 'CC', speakerNpcId: 'npc_princess', text: '做出抉择吧。' }],
         choices: [
           { id: 'choose_seal', label: '重铸封印', triggerEnding: 'seal' },
           { id: 'choose_dawn', label: '斩断宿命', triggerEnding: 'dawn' },
@@ -325,1730 +254,1338 @@ function createSandboxContent(
 }
 
 // =============================================================================
-// 1. Base Combat Math & Monster Traits
+// 1. Base Combat Math & All 8 Monster Traits
 // =============================================================================
 
-describe('Combat Math Engine (src/core/combat.ts)', () => {
-  it('computes normal deterministic combat accurately at Rank 0 (Paladin default & Arcanist baseline)', () => {
-    // Rank 0 (power = 25 < 48): ATK 15 vs DEF 5 -> 10 dmg/hit -> 50 HP = 5 rounds -> 4 monster hits
-    // Default heroClass is 'paladin' (extraPhysReduce = 2): Monster ATK 20 vs DEF 10 -> 20 - 10 - 2 = 8 dmg/hit -> 32 dmg
-    const paladinPreview = calculateCombatPreview(
-      makePlayer({ hp: 1000, atk: 15, def: 10 }),
-      makeMonster({ hp: 50, atk: 20, def: 5 }),
-    );
-    expect(paladinPreview.heroClass).toBe('paladin');
-    expect(paladinPreview.heroRank).toBe(0);
-    expect(paladinPreview.canWin).toBe(true);
-    expect(paladinPreview.cannotBreakDef).toBe(false);
-    expect(paladinPreview.playerDmgPerHit).toBe(10);
-    expect(paladinPreview.appliedPhysReduce).toBe(2);
-    expect(paladinPreview.monsterDmgPerHit).toBe(8);
-    expect(paladinPreview.rounds).toBe(5);
-    expect(paladinPreview.monsterHits).toBe(4);
-    expect(paladinPreview.vampireDrain).toBe(0);
-    expect(paladinPreview.damage).toBe(32);
-    expect(paladinPreview.postKillHeal).toBe(0);
-    expect(paladinPreview.netDamage).toBe(32);
-    expect(paladinPreview.severity).toBe('safe');
-    expect(formatDamageBadge(paladinPreview)).toBe('32');
-
-    // Arcanist has extraPhysReduce = 0: Monster ATK 20 vs DEF 10 -> 10 dmg/hit -> 40 dmg
-    const arcanistPreview = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 15, def: 10 }),
-      makeMonster({ hp: 50, atk: 20, def: 5 }),
-    );
-    expect(arcanistPreview.heroClass).toBe('arcanist');
-    expect(arcanistPreview.appliedPhysReduce).toBe(0);
-    expect(arcanistPreview.monsterDmgPerHit).toBe(10);
-    expect(arcanistPreview.damage).toBe(40);
-    expect(formatDamageBadge(arcanistPreview)).toBe('40');
+describe('v4 Combat Math Engine & All 8 Monster Traits (src/core/combat.ts)', () => {
+  it('exposes v4 core constants (17x17, 50F, SAVE_VERSION = 2, default classic)', () => {
+    expect(GRID_SIZE).toBe(17);
+    expect(TOTAL_FLOORS).toBe(50);
+    expect(SAVE_VERSION).toBe(2);
+    expect(DEFAULT_DIFFICULTY).toBe('classic');
+    expect(DEFAULT_HERO_CLASS).toBe('paladin');
+    expect(DIFFICULTY_LIST.map((d) => d.id)).toEqual(['classic', 'casual']);
+    expect(isValidDifficulty('classic')).toBe(true);
+    expect(isValidDifficulty('casual')).toBe(true);
+    expect(isValidDifficulty('hardcore')).toBe(false);
+    expect(getDifficultyDef(undefined).id).toBe('classic');
   });
 
-  it('handles zero-damage win (either high DEF or 1-shot kill)', () => {
+  it('computes normal deterministic combat at Rank 0 across Classic Paladin (-1), Casual Paladin (-2), and Arcanist (0)', () => {
+    // Rank 0 (power = 25 < 52): ATK 15 vs DEF 5 -> 10 dmg/hit -> 50 HP = 5 rounds -> 4 monster hits
+    // Classic Paladin (default): extraPhysReduce = 1 -> monsterDmgPerHit = 20 - 10 - 1 = 9 -> damage = 36
+    const palClassic = calculateCombatPreview(
+      makePlayer({ hp: 1000, atk: 15, def: 10 }),
+      makeMonster({ hp: 50, atk: 20, def: 5 }),
+      'classic',
+    );
+    expect(palClassic.difficulty).toBe('classic');
+    expect(palClassic.heroClass).toBe('paladin');
+    expect(palClassic.heroRank).toBe(0);
+    expect(palClassic.canWin).toBe(true);
+    expect(palClassic.playerDmgPerHit).toBe(10);
+    expect(palClassic.appliedPhysReduce).toBe(1);
+    expect(palClassic.monsterDmgPerHit).toBe(9);
+    expect(palClassic.rounds).toBe(5);
+    expect(palClassic.monsterHits).toBe(4);
+    expect(palClassic.thornsDamage).toBe(0);
+    expect(palClassic.damage).toBe(36);
+    expect(palClassic.severity).toBe('safe');
+    expect(formatDamageBadge(palClassic)).toBe('36');
+
+    // Casual Paladin: extraPhysReduce = 2 AND monster HP/ATK scaled by 0.88 (hp=44, atk=18)
+    // 44 / 10 = 5 rounds -> 4 hits * (18 - 10 - 2 = 6) = 24
+    const palCasual = calculateCombatPreview(
+      makePlayer({ hp: 1000, atk: 15, def: 10 }),
+      makeMonster({ hp: 50, atk: 20, def: 5 }),
+      'casual',
+    );
+    expect(palCasual.difficulty).toBe('casual');
+    expect(palCasual.appliedPhysReduce).toBe(2);
+    expect(palCasual.monsterDmgPerHit).toBe(6);
+    expect(palCasual.damage).toBe(24);
+
+    // Classic Arcanist: extraPhysReduce = 0 -> monsterDmgPerHit = 10 -> damage = 40
+    const arcClassic = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 15, def: 10 }),
+      makeMonster({ hp: 50, atk: 20, def: 5 }),
+      'classic',
+    );
+    expect(arcClassic.appliedPhysReduce).toBe(0);
+    expect(arcClassic.monsterDmgPerHit).toBe(10);
+    expect(arcClassic.damage).toBe(40);
+  });
+
+  it('handles zero-damage win, unbreakable defense, and exact severity bands', () => {
     const highDef = calculateCombatPreview(
-      makePlayer({ hp: 500, atk: 17, def: 26 }), // power = 43 (Rank 0)
+      makePlayer({ hp: 500, atk: 17, def: 26 }),
       makeMonster({ hp: 100, atk: 25, def: 5 }),
     );
     expect(highDef.canWin).toBe(true);
     expect(highDef.damage).toBe(0);
     expect(highDef.severity).toBe('zero');
-    expect(highDef.nextAtkThreshold).toBeNull();
-    expect(highDef.nextDefThreshold).toBeNull();
     expect(formatDamageBadge(highDef)).toBe('0');
 
-    const oneShot = calculateCombatPreview(
-      makePlayer({ hp: 500, atk: 45, def: 0 }), // power = 45 (Rank 0)
-      makeMonster({ hp: 40, atk: 999, def: 5 }),
-    );
-    expect(oneShot.canWin).toBe(true);
-    expect(oneShot.rounds).toBe(1);
-    expect(oneShot.monsterHits).toBe(0);
-    expect(oneShot.damage).toBe(0);
-    expect(oneShot.severity).toBe('zero');
-  });
-
-  it('blocks unbreakable defense (dmgToMonster <= 0) as fatal with exact needAtkToBreak', () => {
-    const equalDef = calculateCombatPreview(
+    const unbreakable = calculateCombatPreview(
       makePlayer({ hp: 2000, atk: 20, def: 10 }),
       makeMonster({ hp: 50, atk: 15, def: 20 }),
     );
-    expect(equalDef.canWin).toBe(false);
-    expect(equalDef.cannotBreakDef).toBe(true);
-    expect(equalDef.damage).toBe(Infinity);
-    expect(equalDef.netDamage).toBe(Infinity);
-    expect(equalDef.rounds).toBe(Infinity);
-    expect(equalDef.needAtkToBreak).toBe(1);
-    expect(equalDef.severity).toBe('fatal');
-    expect(formatDamageBadge(equalDef)).toBe('∞');
-    expect(getCombatBlockedReason(equalDef, makeMonster({ name: '铁壳怪', def: 20 }))).toContain('+1');
+    expect(unbreakable.cannotBreakDef).toBe(true);
+    expect(unbreakable.needAtkToBreak).toBe(1);
+    expect(unbreakable.damage).toBe(Infinity);
+    expect(formatDamageBadge(unbreakable)).toBe('∞');
+    expect(getCombatBlockedReason(unbreakable, makeMonster({ name: '铁壳怪', def: 20 }))).toContain('+1');
 
-    const higherDef = calculateCombatPreview(
-      makePlayer({ hp: 2000, atk: 12, def: 10 }),
-      makeMonster({ hp: 50, atk: 15, def: 25 }),
-    );
-    expect(higherDef.cannotBreakDef).toBe(true);
-    expect(higherDef.needAtkToBreak).toBe(14);
-  });
-
-  it('classifies severity bands accurately (<25% safe, 25%-74% warn, >=75% danger, >=hp fatal)', () => {
-    // Player HP = 100, Rank 0 (power=20), Arcanist (extraPhysReduce = 0). Monster hits = 1 (rounds=2, atk=10+dmg, def=0)
-    const m = (dmg: number) =>
-      makeMonster({ hp: 20, atk: 10 + dmg, def: 0 });
-    const p = makePlayer({ heroClass: 'arcanist', hp: 100, atk: 10, def: 10 }); // 2 rounds -> 1 monster hit
-
+    // Exact severity bands (<25% safe, 25%-74% warn, >=75% danger, >=hp fatal)
+    const m = (dmg: number) => makeMonster({ hp: 20, atk: 10 + dmg, def: 0 });
+    const p = makePlayer({ heroClass: 'arcanist', hp: 100, atk: 10, def: 10 }); // 2 rounds -> 1 hit
     expect(calculateCombatPreview(p, m(0)).severity).toBe('zero');
     expect(calculateCombatPreview(p, m(24)).severity).toBe('safe');
     expect(calculateCombatPreview(p, m(25)).severity).toBe('warn');
     expect(calculateCombatPreview(p, m(74)).severity).toBe('warn');
     expect(calculateCombatPreview(p, m(75)).severity).toBe('danger');
     expect(calculateCombatPreview(p, m(99)).severity).toBe('danger');
-    expect(calculateCombatPreview(p, m(99)).canWin).toBe(true);
-
-    // Exactly equal to player HP is fatal (player must survive with >= 1 HP)
-    const exactDeath = calculateCombatPreview(p, m(100));
-    expect(exactDeath.canWin).toBe(false);
-    expect(exactDeath.severity).toBe('fatal');
-    expect(exactDeath.needHpToSurvive).toBe(1);
-    expect(formatDamageBadge(exactDeath)).toBe('💀');
+    expect(calculateCombatPreview(p, m(100)).canWin).toBe(false);
+    expect(calculateCombatPreview(p, m(100)).severity).toBe('fatal');
+    expect(calculateCombatPreview(p, m(100)).needHpToSurvive).toBe(1);
+    expect(formatDamageBadge(calculateCombatPreview(p, m(100)))).toBe('💀');
   });
 
-  it('applies first_strike (hits = rounds, even on 1-shot kill)', () => {
-    // Paladin default (-2 phys reduce): playerDmg = 20 -> 2 rounds -> first_strike = 2 hits * (30 - 10 - 2 = 18) = 36
-    const p = makePlayer({ hp: 1000, atk: 25, def: 10 }); // power = 35 (Rank 0)
-    const m = makeMonster({ hp: 40, atk: 30, def: 5, traits: ['first_strike'] });
-    const preview = calculateCombatPreview(p, m);
-    expect(preview.rounds).toBe(2);
-    expect(preview.monsterHits).toBe(2);
-    expect(preview.damage).toBe(36);
+  it('applies first_strike, double_hit, and triple_hit accurately (and triple_hit supersedes double_hit)', () => {
+    const pArc = makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 10 }); // Rank 0 (power 30 < 52)
+    // playerDmg = 15 vs hp 45 -> 3 rounds; monsterDmg = 25 - 10 = 15
 
-    // Even when 1-shotting at Rank 0 (atk 45 + def 2 = 47 < 48), first_strike still lands 1 hit (30 - 2 - 2 = 26 for Paladin, 28 for Arcanist)
-    const oneShotArcanist = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 45, def: 2 }),
-      m,
+    const firstStrike = calculateCombatPreview(
+      pArc,
+      makeMonster({ hp: 45, atk: 25, def: 5, traits: ['first_strike'] }),
     );
-    expect(oneShotArcanist.heroRank).toBe(0);
-    expect(oneShotArcanist.rounds).toBe(1);
-    expect(oneShotArcanist.monsterHits).toBe(1);
-    expect(oneShotArcanist.damage).toBe(28);
-    expect(oneShotArcanist.nextAtkThreshold).toBeNull();
-  });
+    expect(firstStrike.rounds).toBe(3);
+    expect(firstStrike.monsterHits).toBe(3);
+    expect(firstStrike.damage).toBe(45);
 
-  it('applies double_hit (doubles monster hit count)', () => {
-    // Paladin default (-2 phys reduce): playerDmg = 15 -> 3 rounds -> baseHits = 2 -> double_hit = 4 hits * (25 - 10 - 2 = 13) = 52
-    const p = makePlayer({ hp: 1000, atk: 20, def: 10 }); // power = 30 (Rank 0)
-    const m = makeMonster({ hp: 45, atk: 25, def: 5, traits: ['double_hit'] });
-    const preview = calculateCombatPreview(p, m);
-    expect(preview.rounds).toBe(3);
-    expect(preview.monsterHits).toBe(4);
-    expect(preview.damage).toBe(52);
-  });
-
-  it('applies magic (ignores DEF and physDmgReduce for Paladin/Berserker, with null nextDefThreshold)', () => {
-    // Rank 0 Paladin case (power = 45 < 48): ignores DEF and Paladin's extraPhysReduce = 2
-    const p0 = makePlayer({ heroClass: 'paladin', hp: 1000, atk: 20, def: 25 });
-    const m = makeMonster({ hp: 45, atk: 35, def: 5, traits: ['magic'] });
-    // 3 rounds -> 2 hits * 35 = 70 regardless of 25 DEF
-    const prev0 = calculateCombatPreview(p0, m);
-    expect(prev0.monsterDmgPerHit).toBe(35);
-    expect(prev0.appliedPhysReduce).toBe(0);
-    expect(prev0.magicMitigated).toBe(0);
-    expect(prev0.damage).toBe(70);
-    expect(prev0.nextDefThreshold).toBeNull();
-
-    // Rank 5 high-DEF Paladin case: STILL ignores both 500 DEF and Rank 5+Paladin physDmgReduce=12!
-    const p5 = makePlayer({ heroClass: 'paladin', hp: 2000, atk: 300, def: 500, sword: 'sword_ember' });
-    const mHigh = makeMonster({ hp: 1000, atk: 120, def: 100, traits: ['magic'] });
-    const prev5 = calculateCombatPreview(p5, mHigh);
-    expect(prev5.heroRank).toBe(5);
-    expect(prev5.appliedPhysReduce).toBe(0);
-    expect(prev5.magicMitigated).toBe(0);
-    expect(prev5.monsterDmgPerHit).toBe(120);
-    expect(prev5.nextDefThreshold).toBeNull();
-  });
-
-  it('applies vampire (drains floor(hp * rate) before turns, default 0.25 and custom rate)', () => {
-    // Rank 0 1-shot vampire: 0 turn hits, still drains floor(1001 * 0.25) = 250
-    const p0 = makePlayer({ hp: 1001, atk: 45, def: 2 }); // power 47 -> Rank 0
-    const mDefault = makeMonster({ hp: 30, atk: 40, def: 10, traits: ['vampire'] });
-    const prevDefault = calculateCombatPreview(p0, mDefault);
-    expect(prevDefault.vampireDrain).toBe(250);
-    expect(prevDefault.damage).toBe(250);
-    expect(prevDefault.canWin).toBe(true);
-
-    // Custom vampire rate at Rank 0 (Arcanist baseline, atk 30, def 10 -> power 40):
-    // playerDmg = 20 -> 2 rounds -> 1 hit * (35 - 10 = 25) + floor(1001 * 0.3 = 300) = 325
-    const pCustom = makePlayer({ heroClass: 'arcanist', hp: 1001, atk: 30, def: 10 });
-    const mCustom = makeMonster({
-      hp: 40,
-      atk: 35,
-      def: 10,
-      traits: ['vampire'],
-      vampireRate: 0.3,
-    });
-    const prevCustom = calculateCombatPreview(pCustom, mCustom);
-    expect(prevCustom.heroRank).toBe(0);
-    expect(prevCustom.vampireDrain).toBe(300);
-    expect(prevCustom.damage).toBe(325);
-  });
-
-  it('applies combined traits: first_strike + double_hit and undead + vampire', () => {
-    // Arcanist baseline (extraPhysReduce = 0): rounds = 3 -> baseHits = 3 -> double_hit = 6 hits * 15 = 90
-    const combo = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 10 }), // Rank 0
-      makeMonster({
-        hp: 45,
-        atk: 25,
-        def: 5,
-        traits: ['first_strike', 'double_hit'],
-      }),
+    // 1-shot vs first_strike still suffers 1 hit
+    const oneShotFS = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 49, def: 2 }), // power 51 < 52
+      makeMonster({ hp: 40, atk: 30, def: 5, traits: ['first_strike'] }),
     );
-    expect(combo.rounds).toBe(3);
-    expect(combo.monsterHits).toBe(6);
-    expect(combo.damage).toBe(90);
+    expect(oneShotFS.rounds).toBe(1);
+    expect(oneShotFS.monsterHits).toBe(1);
+    expect(oneShotFS.damage).toBe(28);
 
-    // Paladin default (-2 phys reduce): 6 hits * 13 = 78
-    const comboPaladin = calculateCombatPreview(
-      makePlayer({ heroClass: 'paladin', hp: 1000, atk: 20, def: 10 }),
-      makeMonster({
-        hp: 45,
-        atk: 25,
-        def: 5,
-        traits: ['first_strike', 'double_hit'],
-      }),
+    const doubleHit = calculateCombatPreview(
+      pArc,
+      makeMonster({ hp: 45, atk: 25, def: 5, traits: ['double_hit'] }),
     );
-    expect(comboPaladin.damage).toBe(78);
+    expect(doubleHit.monsterHits).toBe(4); // (3 - 1) * 2
+    expect(doubleHit.damage).toBe(60);
 
-    // Rank 0 (atk 30 + def 15 = 45 < 48), Arcanist baseline
-    const vampireUndeadNoCross = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 800, atk: 30, def: 15, hasSilverCross: false }),
-      makeMonster({
-        hp: 120,
-        atk: 45,
-        def: 10,
-        traits: ['vampire'],
-        tags: ['undead'],
-      }),
+    const tripleHit = calculateCombatPreview(
+      pArc,
+      makeMonster({ hp: 45, atk: 25, def: 5, traits: ['triple_hit'] }),
     );
-    // dmg=20 -> 6 rounds -> 5 hits * 30 = 150 + floor(800*0.25)=200 -> 350
-    expect(vampireUndeadNoCross.heroRank).toBe(0);
-    expect(vampireUndeadNoCross.damage).toBe(350);
+    expect(tripleHit.monsterHits).toBe(6); // (3 - 1) * 3
+    expect(tripleHit.damage).toBe(90);
 
-    const vampireUndeadWithCross = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 800, atk: 30, def: 15, hasSilverCross: true }),
-      makeMonster({
-        hp: 120,
-        atk: 45,
-        def: 10,
-        traits: ['vampire'],
-        tags: ['undead'],
-      }),
+    const fsTriple = calculateCombatPreview(
+      pArc,
+      makeMonster({ hp: 45, atk: 25, def: 5, traits: ['first_strike', 'triple_hit'] }),
     );
-    // dmg=40 -> 3 rounds -> 2 hits * 30 = 60 + 200 -> 260
-    expect(vampireUndeadWithCross.hasCrossBonus).toBe(true);
-    expect(vampireUndeadWithCross.playerDmgPerHit).toBe(40);
-    expect(vampireUndeadWithCross.rounds).toBe(3);
-    expect(vampireUndeadWithCross.damage).toBe(260);
-  });
+    expect(fsTriple.monsterHits).toBe(9); // 3 * 3
+    expect(fsTriple.damage).toBe(135);
 
-  it('silver_cross doubles effective damage vs undead/demon and does NOT affect normal monsters', () => {
-    const baseP = makePlayer({ hp: 1000, atk: 25, def: 10, hasSilverCross: false });
-    const crossP = makePlayer({ hp: 1000, atk: 25, def: 10, hasSilverCross: true });
-
-    const normalM = makeMonster({ hp: 100, atk: 20, def: 15, tags: [] });
-    const undeadM = makeMonster({ hp: 100, atk: 20, def: 15, tags: ['undead'] });
-    const demonM = makeMonster({ hp: 100, atk: 20, def: 15, tags: ['demon'] });
-
-    expect(calculateCombatPreview(crossP, normalM).hasCrossBonus).toBe(false);
-    expect(calculateCombatPreview(crossP, normalM).playerDmgPerHit).toBe(10);
-    expect(calculateCombatPreview(crossP, normalM).damage).toBe(
-      calculateCombatPreview(baseP, normalM).damage,
+    // If both double_hit and triple_hit appear, triple_hit (3x) takes precedence
+    const bothMulti = calculateCombatPreview(
+      pArc,
+      makeMonster({ hp: 45, atk: 25, def: 5, traits: ['double_hit', 'triple_hit'] }),
     );
+    expect(bothMulti.monsterHits).toBe(6);
+  });
 
-    expect(calculateCombatPreview(baseP, undeadM).playerDmgPerHit).toBe(10);
-    expect(calculateCombatPreview(crossP, undeadM).hasCrossBonus).toBe(true);
-    expect(calculateCombatPreview(crossP, undeadM).playerDmgPerHit).toBe(20);
-    expect(calculateCombatPreview(crossP, undeadM).rounds).toBe(5);
+  it('applies thorns (ceil(hit * rate) per hero strike, ignoring DEF, incl. Berserker first-hit burst & 1-shot)', () => {
+    // 1. Arcanist Rank 0, high DEF (monsterDmg = 0) vs thorns (default 0.2):
+    // atk 26 vs def 5 -> dmgPerHit = 21 -> hp 63 -> 3 rounds -> 3 * ceil(21 * 0.2 = 4.2 -> 5) = 15 thorns dmg!
+    const pArc = makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 26, def: 25 }); // power 51 (Rank 0)
+    const mThorns = makeMonster({ hp: 63, atk: 20, def: 5, traits: ['thorns'] });
+    const prevArc = calculateCombatPreview(pArc, mThorns);
+    expect(prevArc.monsterDmgPerHit).toBe(0);
+    expect(prevArc.rounds).toBe(3);
+    expect(prevArc.thornsDamage).toBe(15);
+    expect(prevArc.damage).toBe(15);
 
-    expect(calculateCombatPreview(baseP, demonM).playerDmgPerHit).toBe(10);
-    expect(calculateCombatPreview(crossP, demonM).hasCrossBonus).toBe(true);
-    expect(calculateCombatPreview(crossP, demonM).playerDmgPerHit).toBe(20);
-    expect(calculateCombatPreview(crossP, demonM).rounds).toBe(5);
-
-    // Still cannot break defense if player.atk <= monster.def even with silver_cross
-    const unbreakableUndead = calculateCombatPreview(
-      makePlayer({ hp: 1000, atk: 15, def: 10, hasSilverCross: true }),
-      undeadM,
+    // 2. 1-shot kill STILL takes 1 strike of thorns recoil!
+    const oneShotThorns = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 45, def: 5 }), // dmg 40 -> 1 round vs hp 30 -> ceil(40 * 0.2) = 8
+      makeMonster({ hp: 30, atk: 5, def: 5, traits: ['thorns'] }),
     );
-    expect(unbreakableUndead.cannotBreakDef).toBe(true);
-    expect(unbreakableUndead.playerDmgPerHit).toBe(0);
-  });
+    expect(oneShotThorns.rounds).toBe(1);
+    expect(oneShotThorns.monsterHits).toBe(0);
+    expect(oneShotThorns.thornsDamage).toBe(8);
+    expect(oneShotThorns.damage).toBe(8);
 
-  it('computes calculateHolyWaterHeal accurately with floor of 600', () => {
-    expect(calculateHolyWaterHeal({ atk: 10, def: 10 })).toBe(600);
-    expect(calculateHolyWaterHeal({ atk: 50, def: 50 })).toBe(600);
-    expect(calculateHolyWaterHeal({ atk: 120, def: 100 })).toBe(1320);
-  });
-});
-
-// =============================================================================
-// 2. 6-Stage Hero Progression & Ascension Perks
-// =============================================================================
-
-describe('6-Stage Hero Progression & Ascension System', () => {
-  it('computes explicit Hero Level smoothly across stat milestones', () => {
-    expect(computeHeroLevel({ atk: 5, def: 5 })).toBe(1); // below 20 clamps to Lv.1
-    expect(computeHeroLevel({ atk: 10, def: 10 })).toBe(1); // start power=20 -> Lv.1
-    expect(computeHeroLevel({ atk: 23, def: 20 })).toBe(1); // power=43 -> Lv.1
-    expect(computeHeroLevel({ atk: 24, def: 20 })).toBe(2); // power=44 -> Lv.2
-    expect(computeHeroLevel({ atk: 34, def: 34 })).toBe(3); // power=68 -> Lv.3
-    expect(computeHeroLevel({ atk: 500, def: 500 })).toBe(41); // power=1000 -> Lv.41
-  });
-
-  it('computes Hero Rank via both power-sum thresholds and gear-tier triggers', () => {
-    expect(HERO_RANKS).toHaveLength(6);
-
-    // Pure power-sum triggers (no sword/shield)
-    expect(computeHeroRank({ atk: 10, def: 10 })).toBe(0);
-    expect(computeHeroRank({ atk: 27, def: 20 })).toBe(0); // 47
-    expect(computeHeroRank({ atk: 28, def: 20 })).toBe(1); // 48
-    expect(computeHeroRank({ atk: 59, def: 50 })).toBe(1); // 109
-    expect(computeHeroRank({ atk: 60, def: 50 })).toBe(2); // 110
-    expect(computeHeroRank({ atk: 139, def: 100 })).toBe(2); // 239
-    expect(computeHeroRank({ atk: 140, def: 100 })).toBe(3); // 240
-    expect(computeHeroRank({ atk: 259, def: 200 })).toBe(3); // 459
-    expect(computeHeroRank({ atk: 260, def: 200 })).toBe(4); // 460
-    expect(computeHeroRank({ atk: 459, def: 300 })).toBe(4); // 759
-    expect(computeHeroRank({ atk: 460, def: 300 })).toBe(5); // 760
-    expect(computeHeroRank({ atk: 900, def: 900 })).toBe(5);
-
-    // Pure gear-tier triggers (even with low power = 20)
-    expect(getEquipTier(null)).toBe(0);
-    expect(getEquipTier('sword_iron')).toBe(1);
-    expect(getEquipTier('shield_silver')).toBe(2);
-    expect(getEquipTier('sword_knight')).toBe(3);
-    expect(getEquipTier('shield_holy')).toBe(4);
-    expect(getEquipTier('sword_ember')).toBe(5);
-
-    expect(computeHeroRank({ atk: 10, def: 10, sword: 'sword_iron' })).toBe(1);
-    expect(computeHeroRank({ atk: 10, def: 10, shield: 'shield_silver' })).toBe(2);
-    expect(computeHeroRank({ atk: 10, def: 10, sword: 'sword_knight' })).toBe(3);
-    expect(computeHeroRank({ atk: 10, def: 10, shield: 'shield_holy' })).toBe(4);
-    expect(computeHeroRank({ atk: 10, def: 10, sword: 'sword_ember' })).toBe(5);
-
-    // Takes max(gearTier, powerRank)
-    expect(computeHeroRank({ atk: 120, def: 120, sword: 'sword_iron' })).toBe(3);
-    expect(computeHeroRank({ atk: 20, def: 20, shield: 'shield_holy' })).toBe(4);
-  });
-
-  it('computes getNextHeroRankProgress accurately for Ranks 0..5', () => {
-    const p0 = getNextHeroRankProgress({ atk: 12, def: 12 }); // power=24, Rank 0 -> next 48
-    expect(p0.currentRank).toBe(0);
-    expect(p0.nextRankDef?.rank).toBe(1);
-    expect(p0.currentPower).toBe(24);
-    expect(p0.targetPower).toBe(48);
-    expect(p0.progressRatio).toBeCloseTo(0.5, 5);
-
-    // Gear-elevated Rank 2 with power=55 -> next Rank 3 targetPower=240
-    const p2 = getNextHeroRankProgress({ atk: 30, def: 25, sword: 'sword_silver' });
-    expect(p2.currentRank).toBe(2);
-    expect(p2.nextRankDef?.rank).toBe(3);
-    expect(p2.currentPower).toBe(55);
-    expect(p2.targetPower).toBe(240);
-    expect(p2.progressRatio).toBeCloseTo(55 / 240, 5);
-
-    // Rank 5 max
-    const p5 = getNextHeroRankProgress({ atk: 400, def: 400, sword: 'sword_ember' });
-    expect(p5.currentRank).toBe(5);
-    expect(p5.nextRankDef).toBeNull();
-    expect(p5.progressRatio).toBe(1);
-  });
-
-  it('applies all 6 HERO_RANKS perks deterministically (flatBonusDmg, physDmgReduce, postKillHeal) for Paladin & Arcanist', () => {
-    const expectedPerks: Array<{
-      rank: HeroRank;
-      sword: ItemId | null;
-      flatBonusDmg: number;
-      physDmgReduce: number;
-      postKillHeal: number;
-    }> = [
-      { rank: 0, sword: null, flatBonusDmg: 0, physDmgReduce: 0, postKillHeal: 0 },
-      { rank: 1, sword: 'sword_iron', flatBonusDmg: 0, physDmgReduce: 1, postKillHeal: 0 },
-      { rank: 2, sword: 'sword_silver', flatBonusDmg: 4, physDmgReduce: 1, postKillHeal: 0 },
-      { rank: 3, sword: 'sword_knight', flatBonusDmg: 4, physDmgReduce: 2, postKillHeal: 35 },
-      { rank: 4, sword: 'sword_holy', flatBonusDmg: 8, physDmgReduce: 5, postKillHeal: 80 },
-      { rank: 5, sword: 'sword_ember', flatBonusDmg: 25, physDmgReduce: 10, postKillHeal: 150 },
-    ];
-
-    const mPhys = makeMonster({ hp: 200, atk: 50, def: 10, traits: [], tags: [] });
-    const mMagic = makeMonster({ hp: 200, atk: 50, def: 10, traits: ['magic'], tags: [] });
-    const mUnbreakable = makeMonster({ hp: 200, atk: 50, def: 20, traits: [], tags: [] });
-
-    for (const spec of expectedPerks) {
-      // A. Paladin (default class: extraPhysReduce = 2, postKillHealMult = 1.25)
-      const pPal = makePlayer({ heroClass: 'paladin', hp: 2000, atk: 20, def: 15, sword: spec.sword });
-      const palHeal = Math.round(spec.postKillHeal * 1.25);
-
-      const prevPalPhys = calculateCombatPreview(pPal, mPhys);
-      expect(prevPalPhys.heroRank).toBe(spec.rank);
-      expect(prevPalPhys.appliedBonusDmg).toBe(spec.flatBonusDmg);
-      expect(prevPalPhys.appliedPhysReduce).toBe(spec.physDmgReduce + 2);
-      expect(prevPalPhys.playerDmgPerHit).toBe(10 + spec.flatBonusDmg);
-      expect(prevPalPhys.monsterDmgPerHit).toBe(35 - (spec.physDmgReduce + 2));
-      expect(prevPalPhys.postKillHeal).toBe(palHeal);
-      expect(prevPalPhys.netDamage).toBe(prevPalPhys.damage - palHeal);
-
-      // Magic monster: Paladin physDmgReduce is strictly 0, magicMitigated is 0, flatBonusDmg still applies
-      const prevPalMagic = calculateCombatPreview(pPal, mMagic);
-      expect(prevPalMagic.appliedPhysReduce).toBe(0);
-      expect(prevPalMagic.magicMitigated).toBe(0);
-      expect(prevPalMagic.monsterDmgPerHit).toBe(50);
-      expect(prevPalMagic.playerDmgPerHit).toBe(10 + spec.flatBonusDmg);
-
-      // B. Arcanist (extraPhysReduce = 0, postKillHealMult = 1): verifies exact raw rank perks on physical monster
-      const pArc = makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 20, def: 15, sword: spec.sword });
-      const prevArcPhys = calculateCombatPreview(pArc, mPhys);
-      expect(prevArcPhys.heroRank).toBe(spec.rank);
-      expect(prevArcPhys.appliedBonusDmg).toBe(spec.flatBonusDmg);
-      expect(prevArcPhys.appliedPhysReduce).toBe(spec.physDmgReduce);
-      expect(prevArcPhys.playerDmgPerHit).toBe(10 + spec.flatBonusDmg);
-      expect(prevArcPhys.monsterDmgPerHit).toBe(35 - spec.physDmgReduce);
-      expect(prevArcPhys.postKillHeal).toBe(spec.postKillHeal);
-      expect(prevArcPhys.netDamage).toBe(prevArcPhys.damage - spec.postKillHeal);
-
-      // Unbreakable DEF: flatBonusDmg MUST NOT allow breaking DEF when atk <= monster.def!
-      const prevUnbreak = calculateCombatPreview(pPal, mUnbreakable);
-      expect(prevUnbreak.cannotBreakDef).toBe(true);
-      expect(prevUnbreak.canWin).toBe(false);
-      expect(prevUnbreak.appliedBonusDmg).toBe(0);
-      expect(prevUnbreak.playerDmgPerHit).toBe(0);
-      expect(prevUnbreak.postKillHeal).toBe(0);
-    }
-
-    // 4. postKillHeal MUST NOT save player from fatal combat (canWin strictly requires player.hp > damage)
-    // Rank 5 Arcanist has postKillHeal = 150, physDmgReduce = 10, flatBonusDmg = 25.
-    // Player HP = 100, atk = 20, def = 10, sword_ember.
-    // Monster hp = 70 -> playerDmg = 10 + 25 = 35 -> 2 rounds -> 1 hit.
-    // Monster atk = 120 -> monsterDmg = 120 - 10 - 10 = 100 === player.hp -> FATAL despite +150 postKillHeal!
-    const fatalDespiteHeal = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 100, atk: 20, def: 10, sword: 'sword_ember' }),
-      makeMonster({ hp: 70, atk: 120, def: 10 }),
+    // 3. Berserker first-hit burst (Classic 1.45x) reflects ceil(firstHitDamage * rate) on round 1 + ceil(playerDmgPerHit * rate) on later rounds!
+    // atk 25 vs def 5 -> dmgPerHit = 20 -> firstHitDamage = ceil(20 * 1.45) = 29
+    // monster hp = 60 -> 60 - 29 = 31 -> 1 + ceil(31 / 20) = 3 rounds
+    // thornsRate = 0.25 -> firstHitThorns = ceil(29 * 0.25) = 8; later rounds = 2 * ceil(20 * 0.25) = 10 -> total 18
+    const prevBers = calculateCombatPreview(
+      makePlayer({ heroClass: 'berserker', hp: 1000, atk: 25, def: 20 }), // power 45 (Rank 0)
+      makeMonster({ hp: 60, atk: 15, def: 5, traits: ['thorns'], thornsRate: 0.25 }),
+      'classic',
     );
-    expect(fatalDespiteHeal.heroRank).toBe(5);
-    expect(fatalDespiteHeal.damage).toBe(100);
-    expect(fatalDespiteHeal.canWin).toBe(false);
-    expect(fatalDespiteHeal.postKillHeal).toBe(0);
+    expect(prevBers.firstHitDamage).toBe(29);
+    expect(prevBers.rounds).toBe(3);
+    expect(prevBers.thornsDamage).toBe(18);
+    expect(prevBers.damage).toBe(18);
 
-    // With 101 HP, player survives with 1 HP and THEN heals +150 (netDamage = -50)!
-    const surviveAndHeal = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 101, atk: 20, def: 10, sword: 'sword_ember' }),
-      makeMonster({ hp: 70, atk: 120, def: 10 }),
+    // 4. Unbreakable DEF takes 0 thorns damage (and cannotWin)
+    const unbreakThorns = calculateCombatPreview(
+      makePlayer({ hp: 1000, atk: 10, def: 10 }),
+      makeMonster({ hp: 50, atk: 20, def: 10, traits: ['thorns'] }),
     );
-    expect(surviveAndHeal.canWin).toBe(true);
-    expect(surviveAndHeal.damage).toBe(100);
-    expect(surviveAndHeal.postKillHeal).toBe(150);
-    expect(surviveAndHeal.netDamage).toBe(-50);
+    expect(unbreakThorns.cannotBreakDef).toBe(true);
+    expect(unbreakThorns.thornsDamage).toBe(0);
   });
 
-  it('computes exact nextAtkThreshold and nextDefThreshold across Rank bonuses, Silver Cross, and rank-boundary crossings', () => {
-    const cases: Array<{ label: string; player: CombatPlayerStats; monster: MonsterDef }> = [
-      {
-        label: 'Rank 0 normal',
-        player: makePlayer({ hp: 1000, atk: 18, def: 10 }),
-        monster: makeMonster({ hp: 100, atk: 30, def: 8 }),
-      },
-      {
-        label: 'Rank 0 first_strike + double_hit',
-        player: makePlayer({ hp: 1000, atk: 25, def: 12 }),
-        monster: makeMonster({ hp: 185, atk: 42, def: 10, traits: ['first_strike', 'double_hit'] }),
-      },
-      {
-        label: 'Rank 2 silver_cross + undead + vampire',
-        player: makePlayer({ hp: 1500, atk: 60, def: 50, hasSilverCross: true, sword: 'sword_silver' }),
-        monster: makeMonster({ hp: 620, atk: 120, def: 30, traits: ['vampire'], tags: ['undead'] }),
-      },
-      {
-        label: 'Rank 4 silver_cross + demon + magic',
-        player: makePlayer({ hp: 3000, atk: 260, def: 210, hasSilverCross: true, sword: 'sword_holy' }),
-        monster: makeMonster({ hp: 1900, atk: 160, def: 180, traits: ['magic'], tags: ['demon'] }),
-      },
-      {
-        label: 'Crosses Rank 1 -> Rank 2 power boundary (109 -> 110) via +ATK',
-        player: makePlayer({ hp: 2000, atk: 49, def: 60 }), // power=109 (Rank 1)
-        monster: makeMonster({ hp: 310, atk: 100, def: 20 }), // dmg=29 -> 11 rounds; +1 ATK -> Rank 2 (+4 bonus) -> dmg=34 -> 10 rounds!
-      },
-      {
-        label: 'Crosses Rank 3 -> Rank 4 power boundary (459 -> 460) via +ATK & +1 DEF',
-        player: makePlayer({ hp: 4000, atk: 200, def: 259 }), // power=459 (Rank 3, bonus=4, reduce=2)
-        monster: makeMonster({ hp: 970, atk: 310, def: 100 }), // dmg=104 -> 10 rounds; +1 ATK -> Rank 4 (bonus=8, reduce=5) -> dmg=109 -> 9 rounds!
-      },
-      {
-        label: 'Crosses Rank 4 -> Rank 5 power boundary (758 -> 760) with Silver Cross',
-        player: makePlayer({ hp: 6000, atk: 400, def: 358, hasSilverCross: true }), // power=758 (Rank 4)
-        monster: makeMonster({ hp: 3200, atk: 440, def: 250, tags: ['demon'] }), // base=150*2+8=308 -> 11 rounds; +2 ATK -> Rank 5 (+25 bonus) -> 152*2+25=329 -> 10 rounds!
-      },
-    ];
-
-    for (const { label, player, monster } of cases) {
-      const base = calculateCombatPreview(player, monster);
-      expect(base.nextAtkThreshold, `${label}: expected non-null nextAtkThreshold`).not.toBeNull();
-      const { needAtk, savedHp } = base.nextAtkThreshold!;
-      expect(needAtk, `${label}: needAtk > 0`).toBeGreaterThan(0);
-      expect(savedHp, `${label}: savedHp > 0`).toBeGreaterThan(0);
-
-      // Adding exactly needAtk reduces rounds AND saves EXACTLY savedHp
-      const boosted = calculateCombatPreview({ ...player, atk: player.atk + needAtk }, monster);
-      expect(boosted.rounds, `${label}: rounds decreased`).toBeLessThan(base.rounds);
-      expect(base.damage - boosted.damage, `${label}: exact savedHp`).toBe(savedHp);
-
-      // Adding needAtk - 1 must NOT reduce rounds (minimal threshold!)
-      if (needAtk > 1) {
-        const subThreshold = calculateCombatPreview(
-          { ...player, atk: player.atk + needAtk - 1 },
-          monster,
-        );
-        expect(subThreshold.rounds, `${label}: needAtk must be minimal`).toBe(base.rounds);
-      }
-
-      // Verify nextDefThreshold
-      if (monster.traits.includes('magic')) {
-        expect(base.nextDefThreshold, `${label}: magic null nextDefThreshold`).toBeNull();
-      } else if (base.monsterDmgPerHit > 0 && base.monsterHits > 0) {
-        expect(base.nextDefThreshold, `${label}: non-null nextDefThreshold`).not.toBeNull();
-        const { needDef, savedHp: defSaved } = base.nextDefThreshold!;
-        const boostedDef = calculateCombatPreview({ ...player, def: player.def + needDef }, monster);
-        expect(base.damage - boostedDef.damage, `${label}: exact DEF savedHp`).toBe(defSaved);
-      }
-    }
-  });
-});
-
-// =============================================================================
-// 3. GameEngine Mechanics, Ascension Events, Undo & Legacy Save Compat
-// =============================================================================
-
-describe('GameEngine Mechanics (src/core/gameEngine.ts & saveManager.ts)', () => {
-  it('intercepts fatal / unbreakable monster bumps without modifying HP or steps', () => {
-    const engine = new GameEngine(createSandboxContent(), {
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-    const before = engine.getState().player.hp;
-    const stepsBefore = engine.getState().steps;
-
-    const res = engine.move('left');
-    expect(res.ok).toBe(false);
-    expect(res.events.some((e) => e.type === 'combat_blocked')).toBe(true);
-    expect(engine.getState().player.hp).toBe(before);
-    expect(engine.getState().steps).toBe(stepsBefore);
-    expect(engine.getState().playerPos).toEqual({ x: 5, y: 5 });
-    expect(engine.getCell(4, 5)?.monsterId).toBe('obsidian_golem');
-    expect(engine.canUndo()).toBe(false);
-  });
-
-  it('executes winnable combat in-place, applies postKillHeal, emits cross_strike FX, and Undo restores exact state', () => {
-    // Rank 3 Paladin (default) with Silver Cross fighting undead skeleton
-    // Rank 3 base postKillHeal = 35 -> Paladin +25% => Math.round(35 * 1.25) = 44
-    const content = createSandboxContent({
-      hp: 500,
-      atk: 25,
-      def: 15,
-      sword: 'sword_knight', // Rank 3 -> flatBonusDmg 4, physDmgReduce 2 (+2 Paladin), postKillHeal 44
-      hasSilverCross: true,
-    });
-    content.floors[0].grid[5][6] = { tile: 'floor', monsterId: 'skeleton' };
-
-    const engine = new GameEngine(content, {
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-    expect(engine.getHeroClass()).toBe('paladin');
-    expect(engine.getHeroRank()).toBe(3);
-
-    const preview = engine.getCombatPreview('skeleton');
-    expect(preview.canWin).toBe(true);
-    expect(preview.hasCrossBonus).toBe(true);
-    expect(preview.postKillHeal).toBe(44);
-
-    const hpBefore = engine.getState().player.hp;
-    const fightRes = engine.move('right');
-    expect(fightRes.ok).toBe(true);
-
-    const winEvt = fightRes.events.find((e) => e.type === 'combat_win');
-    expect(winEvt?.type === 'combat_win' && winEvt.heroClass).toBe('paladin');
-    expect(winEvt?.type === 'combat_win' && winEvt.heroRank).toBe(3);
-    expect(winEvt?.type === 'combat_win' && winEvt.hasCrossBonus).toBe(true);
-    expect(winEvt?.type === 'combat_win' && winEvt.postKillHeal).toBe(44);
-
-    const fxEvt = fightRes.events.find((e) => e.type === 'visual_fx');
-    expect(fxEvt?.type === 'visual_fx' && fxEvt.fx.sfx).toBe('cross_strike');
-    expect(fxEvt?.type === 'visual_fx' && fxEvt.fx.heroRank).toBe(3);
-
-    // HP updated with both damage and postKillHeal
-    expect(engine.getState().player.hp).toBe(hpBefore - preview.damage + preview.postKillHeal);
-    expect(engine.getCell(6, 5)?.monsterId).toBeUndefined();
-    expect(engine.getState().playerPos).toEqual({ x: 5, y: 5 });
-
-    // Undo restores exact prior state including HP and monster
-    expect(engine.canUndo()).toBe(true);
-    const undoRes = engine.undo();
-    expect(undoRes.ok).toBe(true);
-    expect(engine.getState().player.hp).toBe(hpBefore);
-    expect(engine.getState().steps).toBe(0);
-    expect(engine.getCell(6, 5)?.monsterId).toBe('skeleton');
-  });
-
-  it('emits rank_up and level_up events on gear/shop upgrades and reverts cleanly on undo()', () => {
-    const content = createSandboxContent({ hp: 1000, atk: 10, def: 10, gold: 100 });
-    const g = content.floors[0].grid;
-    g[5][6] = { tile: 'floor', itemId: 'sword_iron' }; // +10 ATK -> Rank 0 -> 1 (power 30, Lv.1)
-    g[5][7] = { tile: 'floor', itemId: 'sword_knight' }; // +40 ATK -> power 70, Rank 1 -> 3, Lv.1 -> 3!
-    g[4][5] = { tile: 'floor', npcId: 'npc_altar_1' };
-
-    const engine = new GameEngine(content, {
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-    expect(engine.getHeroRank()).toBe(0);
-    expect(engine.getHeroLevel()).toBe(1);
-    expect(engine.getState().highestRankReached).toBe(0);
-    expect(engine.getState().highestLevelReached).toBe(1);
-
-    // Step 1: pick up sword_iron -> triggers rank_up (0 -> 1), still Lv.1
-    const r1 = engine.move('right');
-    expect(r1.ok).toBe(true);
-    const rankEvt1 = r1.events.find((e) => e.type === 'rank_up');
-    expect(rankEvt1).toBeDefined();
-    if (rankEvt1?.type === 'rank_up') {
-      expect(rankEvt1.fromRank).toBe(0);
-      expect(rankEvt1.toRank).toBe(1);
-      expect(rankEvt1.rankDef.title).toBe('铁壁守卫');
-    }
-    expect(
-      r1.events.some(
-        (e) =>
-          e.type === 'visual_fx' &&
-          e.fx.sfx === 'rank_up' &&
-          e.fx.specialFx?.type === 'rank_ascension' &&
-          e.fx.specialFx.rank === 1,
-      ),
-    ).toBe(true);
-    expect(engine.getHeroRank()).toBe(1);
-    expect(engine.getState().highestRankReached).toBe(1);
-
-    // Step 2: pick up sword_knight -> triggers BOTH level_up (1 -> 3) AND rank_up (1 -> 3)
-    const r2 = engine.move('right');
-    expect(r2.ok).toBe(true);
-    const lvlEvt2 = r2.events.find((e) => e.type === 'level_up');
-    const rankEvt2 = r2.events.find((e) => e.type === 'rank_up');
-    expect(lvlEvt2?.type === 'level_up' && lvlEvt2.fromLevel).toBe(1);
-    expect(lvlEvt2?.type === 'level_up' && lvlEvt2.toLevel).toBe(3);
-    expect(rankEvt2?.type === 'rank_up' && rankEvt2.fromRank).toBe(1);
-    expect(rankEvt2?.type === 'rank_up' && rankEvt2.toRank).toBe(3);
-    expect(engine.getHeroRank()).toBe(3);
-    expect(engine.getHeroLevel()).toBe(3);
-
-    // Undo Step 2 -> reverts highestRankReached & highestLevelReached cleanly back to 1 & 1!
-    expect(engine.undo().ok).toBe(true);
-    expect(engine.getHeroRank()).toBe(1);
-    expect(engine.getHeroLevel()).toBe(1);
-    expect(engine.getState().highestRankReached).toBe(1);
-    expect(engine.getState().highestLevelReached).toBe(1);
-
-    // Re-picking up sword_knight emits level_up & rank_up again cleanly!
-    const r2Again = engine.move('right');
-    expect(r2Again.events.some((e) => e.type === 'level_up')).toBe(true);
-    expect(r2Again.events.some((e) => e.type === 'rank_up')).toBe(true);
-
-    // Undo twice back to start, bump altar, buy mega_atk (+30 ATK -> power=50 -> Rank 1 & Lv.2)
-    engine.undo();
-    engine.undo();
-    expect(engine.getHeroRank()).toBe(0);
-    expect(engine.getHeroLevel()).toBe(1);
-
-    engine.move('up'); // open altar_1
-    const shopRes = engine.buyShopOption('altar_1', 'mega_atk');
-    expect(shopRes.ok).toBe(true);
-    expect(shopRes.events.some((e) => e.type === 'level_up')).toBe(true);
-    expect(shopRes.events.some((e) => e.type === 'rank_up')).toBe(true);
-    expect(engine.getHeroRank()).toBe(1);
-    expect(engine.getHeroLevel()).toBe(2);
-    expect(engine.getNextRankProgress().currentRank).toBe(1);
-  });
-
-  it('reveals fair wall_cracked on bump, counts secret discovery, and lets player walk through', () => {
-    const engine = new GameEngine(createSandboxContent(), {
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-    expect(engine.getState().totalSecrets).toBe(1);
-    expect(engine.getState().discoveredSecrets).toEqual([]);
-
-    const reveal = engine.move('up');
-    expect(reveal.ok).toBe(true);
-    expect(reveal.events.some((e) => e.type === 'secret_revealed')).toBe(true);
-    expect(engine.getCell(5, 4)?.tile).toBe('floor');
-    expect(engine.getState().discoveredSecrets).toEqual(['f1_secret_1']);
-    expect(engine.getState().playerPos).toEqual({ x: 5, y: 5 });
-
-    expect(engine.move('up').ok).toBe(true);
-    expect(engine.getState().playerPos).toEqual({ x: 5, y: 4 });
-    expect(engine.move('up').ok).toBe(true);
-    expect(engine.getState().playerPos).toEqual({ x: 5, y: 3 });
-    expect(engine.getState().player.atk).toBe(DEFAULT_INITIAL_PLAYER.atk + 3);
-
-    engine.undo();
-    engine.undo();
-    engine.undo();
-    expect(engine.getCell(5, 4)?.tile).toBe('wall_cracked');
-    expect(engine.getState().discoveredSecrets).toEqual([]);
-  });
-
-  it('breaks wall_sealed with Pickaxe and heals with Holy Water', () => {
-    const engine = new GameEngine(
-      createSandboxContent({ pickaxes: 1, holyWaters: 1, hp: 200, atk: 60, def: 50 }),
-      { saveManager: new SaveManager(createMemoryStorage()) },
+  it('applies armor_pierce (floor(def * 0.5) + physDmgReduce) and magic (ignores DEF except Arcanist magicDefRatio)', () => {
+    // 1. armor_pierce at odd DEF (def = 21 -> effectiveDef = 10)
+    // Classic Arcanist Rank 0 (extraPhysReduce = 0): monster atk 35 -> 35 - 10 = 25/hit
+    const mPierce = makeMonster({ hp: 40, atk: 35, def: 10, traits: ['armor_pierce'] });
+    const arcPierceOdd = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 30, def: 21 }), // power 51 (Rank 0)
+      mPierce,
+      'classic',
     );
+    expect(arcPierceOdd.isArmorPierce).toBe(true);
+    expect(arcPierceOdd.monsterDmgPerHit).toBe(25);
+    expect(arcPierceOdd.rounds).toBe(2);
+    expect(arcPierceOdd.damage).toBe(25);
 
-    const bumpRes = engine.move('down');
-    expect(bumpRes.ok).toBe(false);
-    expect(engine.getState().playerFacing).toBe('down');
-    expect(engine.getState().player.pickaxes).toBe(1);
-
-    const breakRes = engine.usePickaxe();
-    expect(breakRes.ok).toBe(true);
-    expect(breakRes.events.some((e) => e.type === 'wall_broken')).toBe(true);
-    expect(engine.getCell(5, 6)?.tile).toBe('floor');
-    expect(engine.getState().player.pickaxes).toBe(0);
-
-    expect(engine.move('down').ok).toBe(true);
-    expect(engine.move('down').ok).toBe(true);
-    expect(engine.getState().player.hasSilverCross).toBe(true);
-
-    const expectedHeal = calculateHolyWaterHeal(engine.getState().player);
-    expect(expectedHeal).toBe(660);
-    const healRes = engine.useHolyWater();
-    expect(healRes.ok).toBe(true);
-    expect(engine.getState().player.hp).toBe(200 + 660);
-    expect(engine.getState().player.holyWaters).toBe(0);
-
-    expect(engine.useHolyWater().ok).toBe(false);
-  });
-
-  it('applies equipment upgrade deltas without downgrading on weaker swords', () => {
-    const content = createSandboxContent();
-    const g = content.floors[0].grid;
-    g[5][6] = { tile: 'floor', itemId: 'sword_iron' };
-    g[5][7] = { tile: 'floor', itemId: 'sword_silver' };
-    g[5][8] = { tile: 'floor', itemId: 'sword_iron' };
-
-    const eng = new GameEngine(content, {
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-    const baseAtk = eng.getState().player.atk;
-
-    eng.move('right');
-    expect(eng.getState().player.sword).toBe('sword_iron');
-    expect(eng.getState().player.atk).toBe(baseAtk + 10);
-
-    eng.move('right');
-    expect(eng.getState().player.sword).toBe('sword_silver');
-    expect(eng.getState().player.atk).toBe(baseAtk + 25);
-
-    eng.move('right');
-    expect(eng.getState().player.sword).toBe('sword_silver');
-    expect(eng.getState().player.atk).toBe(baseAtk + 25);
-  });
-
-  it('handles doors, stairs, auto-save on floor entry, and Floor Teleporter', () => {
-    const storage = createMemoryStorage();
-    const saveManager = new SaveManager(storage);
-    const engine = new GameEngine(
-      createSandboxContent({ hasTeleporter: true, keys: { yellow: 1, blue: 0, red: 0 } }),
-      { saveManager },
+    // Classic Paladin Rank 0 (extraPhysReduce = 1) still gets physDmgReduce against armor_pierce: 35 - 10 - 1 = 24
+    const palPierce = calculateCombatPreview(
+      makePlayer({ heroClass: 'paladin', hp: 1000, atk: 30, def: 21 }),
+      mPierce,
+      'classic',
     );
+    expect(palPierce.isArmorPierce).toBe(true);
+    expect(palPierce.appliedPhysReduce).toBe(1);
+    expect(palPierce.monsterDmgPerHit).toBe(24);
 
-    expect(engine.teleportTo(2).ok).toBe(false);
-
-    expect(engine.move('right').ok).toBe(true); // fight slime
-    expect(engine.move('right').ok).toBe(true); // move to (6,5)
-    expect(engine.move('right').ok).toBe(true); // open yellow door at (7,5)
-    expect(engine.getState().player.keys.yellow).toBe(0);
-    expect(engine.move('right').ok).toBe(true); // move to (7,5)
-    expect(engine.move('right').ok).toBe(true); // step on stairs_up -> 2F
-
-    expect(engine.getState().floor).toBe(2);
-    expect(engine.getState().playerPos).toEqual({ x: 3, y: 5 });
-    expect(engine.getState().visitedFloors).toEqual([1, 2]);
-    expect(saveManager.hasSave('auto_floor')).toBe(true);
-    expect(saveManager.load('auto_floor')?.meta.floor).toBe(2);
-
-    const tp1 = engine.teleportTo(1);
-    expect(tp1.ok).toBe(true);
-    expect(engine.getState().floor).toBe(1);
-    expect(engine.getState().playerPos).toEqual({ x: 7, y: 5 });
-
-    const tp2 = engine.teleportTo(2);
-    expect(tp2.ok).toBe(true);
-    expect(engine.getState().floor).toBe(2);
-    expect(engine.getState().playerPos).toEqual({ x: 3, y: 5 });
-  });
-
-  it('handles Gold Altar scaling, EXP Elder fixed limits, Boss Special Door unlock, and Dual Endings', () => {
-    const content = createSandboxContent({ gold: 60, exp: 50, atk: 30, def: 20 });
-    const g = content.floors[0].grid;
-    g[4][5] = { tile: 'floor', npcId: 'npc_altar_1' };
-    g[6][5] = { tile: 'floor', npcId: 'npc_elder_1' };
-    g[5][6] = { tile: 'floor', monsterId: 'boss_skeleton_captain' };
-    g[5][7] = { tile: 'door_special', gateFlag: 'defeated_boss_skeleton_captain' };
-    g[5][4] = { tile: 'floor', npcId: 'npc_princess' };
-
-    const engine = new GameEngine(content, {
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-
-    expect(engine.move('up').ok).toBe(true);
-    expect(engine.getActiveShop()?.id).toBe('altar_1');
-    expect(engine.getShopOptionCost('altar_1', 'atk')).toBe(20);
-    expect(engine.buyShopOption('altar_1', 'atk').ok).toBe(true);
-    expect(engine.getState().player.gold).toBe(40);
-    expect(engine.getShopOptionCost('altar_1', 'def')).toBe(40);
-    expect(engine.buyShopOption('altar_1', 'def').ok).toBe(true);
-    expect(engine.getState().player.gold).toBe(0);
-    expect(engine.getShopOptionCost('altar_1', 'hp')).toBe(60);
-    expect(engine.buyShopOption('altar_1', 'hp').ok).toBe(false);
-    engine.closeShop();
-
-    expect(engine.move('down').ok).toBe(true);
-    expect(engine.getActiveShop()?.id).toBe('elder_1');
-    expect(engine.buyShopOption('elder_1', 'limited_key').ok).toBe(true);
-    expect(engine.getState().player.keys.blue).toBe(1);
-    expect(engine.buyShopOption('elder_1', 'limited_key').ok).toBe(false);
-    expect(engine.buyShopOption('elder_1', 'atk5').ok).toBe(true);
-    expect(engine.getState().player.exp).toBe(0);
-    engine.closeShop();
-
-    expect(engine.getCell(7, 5)?.tile).toBe('door_special');
-    expect(engine.move('right').ok).toBe(true);
-    expect(engine.getState().storyFlags['defeated_boss_skeleton_captain']).toBe(true);
-    expect(engine.getState().storyFlags['boss_1_cleared']).toBe(true);
-    expect(engine.getCell(7, 5)?.tile).toBe('floor');
-
-    const snapshotBeforeEnding = engine.serialize();
-
-    expect(engine.move('left').ok).toBe(true);
-    expect(engine.getActiveDialogue()?.id).toBe('ending_choice');
-    const sealRes = engine.chooseDialogueOption('choose_seal');
-    expect(sealRes.ok).toBe(true);
-    expect(engine.getState().ending?.endingId).toBe('seal');
-    expect(engine.move('right').ok).toBe(false);
-
-    expect(engine.loadState(snapshotBeforeEnding).ok).toBe(true);
-    expect(engine.move('left').ok).toBe(true);
-    const dawnRes = engine.chooseDialogueOption('choose_dawn');
-    expect(dawnRes.ok).toBe(true);
-    expect(engine.getState().ending?.endingId).toBe('dawn');
-  });
-
-  it('round-trips manual Save/Load slots and safely migrates legacy saves missing highestRankReached/highestLevelReached', () => {
-    const storage = createMemoryStorage();
-    const saveManager = new SaveManager(storage);
-    const engine = new GameEngine(
-      createSandboxContent({ atk: 120, def: 130, sword: 'sword_knight' }), // power=250 -> Rank 3, Lv.10
-      { saveManager },
-    );
-
-    engine.move('up'); // reveal wall_cracked
-    engine.move('right'); // defeat slime_green
-    const savedMeta = engine.saveToSlot('slot_1');
-    expect(savedMeta.floor).toBe(1);
-    expect(engine.listSaveSlots().slot_1?.steps).toBe(2);
-
-    // Strip progression fields to simulate a pre-overhaul legacy save JSON
-    const legacyObj = JSON.parse(serializeGameState(engine.getState())) as Record<string, unknown>;
-    delete legacyObj.highestRankReached;
-    delete legacyObj.highestLevelReached;
-
-    const deserialized = deserializeGameState(JSON.stringify(legacyObj));
-    expect(deserialized).not.toBeNull();
-    expect(deserialized?.highestRankReached).toBe(3);
-    expect(deserialized?.highestLevelReached).toBe(computeHeroLevel({ atk: 120, def: 130 }));
-
-    // Also test legacy payload directly in SaveManager storage
-    const legacySaveEnvelope = {
-      version: SAVE_VERSION,
-      meta: savedMeta,
-      state: legacyObj,
-    };
-    storage.setItem('mingnova_mota_v1:slot_2', JSON.stringify(legacySaveEnvelope));
-
-    engine.reset();
-    const loadLegacy = engine.loadFromSlot('slot_2');
-    expect(loadLegacy.ok).toBe(true);
-    expect(engine.getState().highestRankReached).toBe(3);
-    expect(engine.getState().highestLevelReached).toBe(10);
-    expect(engine.getHeroRank()).toBe(3);
-    expect(engine.getHeroLevel()).toBe(10);
-
-    // Confirm normalizeGameState also handles missing fields on direct loadState(object)
-    const directLoad = engine.loadState(normalizeGameState(legacyObj as unknown as ReturnType<GameEngine['getState']>));
-    expect(directLoad.ok).toBe(true);
-    expect(engine.getState().highestRankReached).toBe(3);
-
-    // Empty slot fails cleanly
-    expect(engine.loadFromSlot('slot_3').ok).toBe(false);
-  });
-});
-
-// =============================================================================
-// 4. v3 3-Class System (Paladin, Berserker, Arcanist) — Stats, Passives & Economy
-// =============================================================================
-
-describe('v3 3-Class System: Starting Stats & Deterministic Passives', () => {
-  it('defines canonical HERO_CLASSES / HERO_CLASS_LIST and initializes starting stats & keys cleanly via constructor, startNewGame, and reset', () => {
-    expect(DEFAULT_HERO_CLASS).toBe('paladin');
-    expect(HERO_CLASS_LIST.map((c) => c.id)).toEqual(['paladin', 'berserker', 'arcanist']);
-    expect(isValidHeroClass('paladin')).toBe(true);
-    expect(isValidHeroClass('berserker')).toBe(true);
-    expect(isValidHeroClass('arcanist')).toBe(true);
-    expect(isValidHeroClass('warrior')).toBe(false);
-    expect(getHeroClassDef(undefined).id).toBe('paladin');
-
-    const expectedStarts: Record<
-      HeroClassId,
-      { hp: number; atk: number; def: number; keys: { yellow: number; blue: number; red: number } }
-    > = {
-      paladin: { hp: 1000, atk: 10, def: 10, keys: { yellow: 1, blue: 0, red: 0 } },
-      berserker: { hp: 880, atk: 14, def: 6, keys: { yellow: 1, blue: 0, red: 0 } },
-      arcanist: { hp: 920, atk: 11, def: 9, keys: { yellow: 2, blue: 1, red: 0 } },
-    };
-
-    for (const clsId of ['paladin', 'berserker', 'arcanist'] as const) {
-      const def = HERO_CLASSES[clsId];
-      expect(def.startingStats).toEqual(expectedStarts[clsId]);
-
-      // Via constructor against full GAME_CONTENT (overrides legacy INITIAL_PLAYER defaults cleanly)
-      const eng = new GameEngine(GAME_CONTENT, {
-        heroClass: clsId,
-        saveManager: new SaveManager(createMemoryStorage()),
-      });
-      expect(eng.getHeroClass()).toBe(clsId);
-      expect(eng.getHeroClassDef().id).toBe(clsId);
-      expect(eng.getState().player.hp).toBe(expectedStarts[clsId].hp);
-      expect(eng.getState().player.atk).toBe(expectedStarts[clsId].atk);
-      expect(eng.getState().player.def).toBe(expectedStarts[clsId].def);
-      expect(eng.getState().player.keys).toEqual(expectedStarts[clsId].keys);
-
-      // Via startNewGame() switching classes on an existing engine
-      eng.startNewGame('arcanist');
-      expect(eng.getHeroClass()).toBe('arcanist');
-      expect(eng.getState().player.keys).toEqual({ yellow: 2, blue: 1, red: 0 });
-
-      eng.startNewGame(clsId);
-      expect(eng.getHeroClass()).toBe(clsId);
-      expect(eng.getState().player.hp).toBe(expectedStarts[clsId].hp);
-      expect(eng.getState().player.atk).toBe(expectedStarts[clsId].atk);
-      expect(eng.getState().player.def).toBe(expectedStarts[clsId].def);
-      expect(eng.getState().player.keys).toEqual(expectedStarts[clsId].keys);
-
-      // Via reset(heroClass)
-      eng.reset(clsId);
-      expect(eng.getHeroClass()).toBe(clsId);
-      expect(eng.getState().player.hp).toBe(expectedStarts[clsId].hp);
-    }
-  });
-
-  it('applies Paladin passives: extra -2 phys reduce, blue gem +4 DEF, map potions +20%, post-kill heal +25%', () => {
-    // 1. Extra -2 physical reduction (and strictly 0 vs magic)
-    const physMonster = makeMonster({ hp: 60, atk: 28, def: 5 });
-    const magicMonster = makeMonster({ hp: 60, atk: 28, def: 5, traits: ['magic'] });
-
-    const palPhys = calculateCombatPreview(
-      makePlayer({ heroClass: 'paladin', hp: 1000, atk: 20, def: 10 }), // power=30 (Rank 0)
-      physMonster,
-    );
-    // 60 / 15 = 4 rounds -> 3 hits * (28 - 10 - 2 = 16) = 48
-    expect(palPhys.appliedPhysReduce).toBe(2);
-    expect(palPhys.monsterDmgPerHit).toBe(16);
-    expect(palPhys.damage).toBe(48);
-
+    // 2. magic vs Paladin/Berserker ignores DEF & physReduce; Arcanist mitigates 40% (classic) / 50% (casual)
+    const mMagic = makeMonster({ hp: 45, atk: 50, def: 5, traits: ['magic'] });
     const palMagic = calculateCombatPreview(
-      makePlayer({ heroClass: 'paladin', hp: 1000, atk: 20, def: 10 }),
-      magicMonster,
+      makePlayer({ heroClass: 'paladin', hp: 1000, atk: 20, def: 30 }),
+      mMagic,
+      'classic',
     );
     expect(palMagic.appliedPhysReduce).toBe(0);
     expect(palMagic.magicMitigated).toBe(0);
-    expect(palMagic.monsterDmgPerHit).toBe(28);
-    expect(palMagic.damage).toBe(84);
+    expect(palMagic.monsterDmgPerHit).toBe(50);
+    expect(palMagic.nextDefThreshold).toBeNull();
 
-    // 2. Post-kill heal +25%: Rank 3 (35 -> 44), Rank 4 (80 -> 100), Rank 5 (150 -> 188)
-    expect(
-      calculateCombatPreview(
-        makePlayer({ heroClass: 'paladin', hp: 2000, atk: 30, def: 20, sword: 'sword_knight' }),
-        physMonster,
-      ).postKillHeal,
-    ).toBe(44);
-    expect(
-      calculateCombatPreview(
-        makePlayer({ heroClass: 'paladin', hp: 2000, atk: 30, def: 20, sword: 'sword_holy' }),
-        physMonster,
-      ).postKillHeal,
-    ).toBe(100);
-    expect(
-      calculateCombatPreview(
-        makePlayer({ heroClass: 'paladin', hp: 2000, atk: 30, def: 20, sword: 'sword_ember' }),
-        physMonster,
-      ).postKillHeal,
-    ).toBe(188);
+    // Arcanist Classic (0.4): floor(30 * 0.4) = 12 -> 50 - 12 = 38/hit
+    const arcMagicClassic = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 30 }),
+      mMagic,
+      'classic',
+    );
+    expect(arcMagicClassic.magicMitigated).toBe(12);
+    expect(arcMagicClassic.monsterDmgPerHit).toBe(38);
 
-    // 3. Blue gem +4 DEF (red gem stays +3 ATK) & map potions +20% (200->240, 500->600, 1000->1200)
-    const content = createSandboxContent();
-    const g = content.floors[0].grid;
-    g[5][6] = { tile: 'floor', itemId: 'gem_blue' };
-    g[5][7] = { tile: 'floor', itemId: 'gem_red' };
-    g[5][8] = { tile: 'floor', itemId: 'potion_red' };
-    g[4][8] = { tile: 'floor', itemId: 'potion_blue' };
-    g[3][8] = { tile: 'floor', itemId: 'potion_big' };
-
-    const eng = new GameEngine(content, {
-      heroClass: 'paladin',
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-    const startHp = eng.getState().player.hp;
-    const startAtk = eng.getState().player.atk;
-    const startDef = eng.getState().player.def;
-
-    expect(eng.move('right').ok).toBe(true); // gem_blue -> +4 DEF
-    expect(eng.getState().player.def).toBe(startDef + 4);
-
-    expect(eng.move('right').ok).toBe(true); // gem_red -> +3 ATK
-    expect(eng.getState().player.atk).toBe(startAtk + 3);
-
-    expect(eng.move('right').ok).toBe(true); // potion_red -> +240 HP
-    expect(eng.getState().player.hp).toBe(startHp + 240);
-
-    expect(eng.move('up').ok).toBe(true); // potion_blue -> +600 HP
-    expect(eng.getState().player.hp).toBe(startHp + 240 + 600);
-
-    expect(eng.move('up').ok).toBe(true); // potion_big -> +1200 HP
-    expect(eng.getState().player.hp).toBe(startHp + 240 + 600 + 1200);
+    // Arcanist Casual (0.5) + 0.88x monster atk (round(50 * 0.88) = 44): floor(30 * 0.5) = 15 -> 44 - 15 = 29/hit
+    const arcMagicCasual = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 30 }),
+      mMagic,
+      'casual',
+    );
+    expect(arcMagicCasual.magicMitigated).toBe(15);
+    expect(arcMagicCasual.monsterDmgPerHit).toBe(29);
   });
 
-  it('applies Berserker passives: 1.6x ceil first strike, clean 1-shot, red gem +4 ATK, 8% kill leech after survival, shop DEF -1', () => {
-    // 1. 1.6x first strike (Math.ceil) & clean 1-shot
-    // Rank 0 Berserker: ATK 16 vs DEF 5 -> playerDmgPerHit = 11 -> firstHitDamage = ceil(11 * 1.6) = ceil(17.6) = 18
-    const bPlayer = makePlayer({ heroClass: 'berserker', hp: 880, atk: 16, def: 6 });
-
-    // Monster with 18 HP: Berserker 1-shots with 0 damage! Paladin/Arcanist with same ATK need 2 rounds!
-    const fragileM = makeMonster({ hp: 18, atk: 30, def: 5 });
-    const bOneShot = calculateCombatPreview(bPlayer, fragileM);
-    expect(bOneShot.heroClass).toBe('berserker');
-    expect(bOneShot.playerDmgPerHit).toBe(11);
-    expect(bOneShot.firstHitDamage).toBe(18);
-    expect(bOneShot.hasFirstHitBurst).toBe(true);
-    expect(bOneShot.rounds).toBe(1);
-    expect(bOneShot.monsterHits).toBe(0);
-    expect(bOneShot.damage).toBe(0);
-    expect(bOneShot.killLeechHeal).toBe(Math.round(18 * 0.08)); // 1
-    expect(bOneShot.postKillHeal).toBe(1);
-    expect(bOneShot.netDamage).toBe(-1);
-
-    const arcTwoRound = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 880, atk: 16, def: 6 }),
-      fragileM,
-    );
-    expect(arcTwoRound.rounds).toBe(2);
-    expect(arcTwoRound.damage).toBe(24);
-
-    // Multi-round exact formula: HP 29 -> 18 + 11 = 29 (2 rounds); HP 30 -> 3 rounds
-    expect(calculateCombatPreview(bPlayer, makeMonster({ hp: 29, atk: 20, def: 5 })).rounds).toBe(2);
-    expect(calculateCombatPreview(bPlayer, makeMonster({ hp: 30, atk: 20, def: 5 })).rounds).toBe(3);
-
-    // Combined with Silver Cross + Rank 2 (+4 flatBonusDmg):
-    // atk 30 vs undead def 10 -> base 20 * 2 + 4 = 44 -> firstHitDamage = ceil(44 * 1.6) = ceil(70.4) = 71
-    const bCross = calculateCombatPreview(
-      makePlayer({ heroClass: 'berserker', hp: 1000, atk: 30, def: 20, sword: 'sword_silver', hasSilverCross: true }),
-      makeMonster({ hp: 200, atk: 50, def: 10, tags: ['undead'] }),
-    );
-    expect(bCross.hasCrossBonus).toBe(true);
-    expect(bCross.playerDmgPerHit).toBe(44);
-    expect(bCross.firstHitDamage).toBe(71);
-    // 200 - 71 = 129 -> ceil(129 / 44) = 3 -> total 4 rounds -> 3 hits
-    expect(bCross.rounds).toBe(4);
-    expect(bCross.killLeechHeal).toBe(16); // round(200 * 0.08)
-
-    // Unbreakable DEF still cannot break even with 1.6x first strike
-    const bUnbreak = calculateCombatPreview(bPlayer, makeMonster({ hp: 20, atk: 20, def: 16 }));
-    expect(bUnbreak.cannotBreakDef).toBe(true);
-    expect(bUnbreak.firstHitDamage).toBe(0);
-    expect(bUnbreak.hasFirstHitBurst).toBe(false);
-    expect(bUnbreak.killLeechHeal).toBe(0);
-
-    // 2. Kill leech (8% monster HP) ONLY applies if Berserker survives BEFORE heal!
-    // Monster hp = 100 (leech would be 8), atk = 60, def = 10.
-    // Berserker hp = 50, atk = 30, def = 10 -> dmgPerHit = 20, firstHit = 32 -> 100-32=68 -> 1+ceil(68/20)=5 rounds -> 4 hits?
-    // Wait: let's construct exact 1-hit lethal test:
-    // Berserker Rank 0: hp = 50, atk = 20, def = 10 (power=30). Monster hp = 25, atk = 60, def = 10 -> dmg=10, firstHit=16 -> 2 rounds -> 1 hit * (60-10=50) = 50 === hp -> FATAL!
-    const lethalM = makeMonster({ hp: 25, atk: 60, def: 10 });
-    const bFatal = calculateCombatPreview(
-      makePlayer({ heroClass: 'berserker', hp: 50, atk: 20, def: 10 }),
-      lethalM,
-    );
-    expect(bFatal.damage).toBe(50);
-    expect(bFatal.canWin).toBe(false);
-    expect(bFatal.killLeechHeal).toBe(0);
-    expect(bFatal.postKillHeal).toBe(0);
-
-    const bSurvive = calculateCombatPreview(
-      makePlayer({ heroClass: 'berserker', hp: 51, atk: 20, def: 10 }),
-      lethalM,
-    );
-    expect(bSurvive.canWin).toBe(true);
-    expect(bSurvive.killLeechHeal).toBe(Math.round(25 * 0.08)); // 2
-    expect(bSurvive.postKillHeal).toBe(2);
-
-    // Stacks with Rank 3 postKillHeal (35 + round(120 * 0.08) = 35 + 10 = 45)
-    const bRank3 = calculateCombatPreview(
-      makePlayer({ heroClass: 'berserker', hp: 1000, atk: 30, def: 20, sword: 'sword_knight' }),
-      makeMonster({ hp: 120, atk: 40, def: 10 }),
-    );
-    expect(bRank3.heroRank).toBe(3);
-    expect(bRank3.killLeechHeal).toBe(10);
-    expect(bRank3.postKillHeal).toBe(35 + 10);
-
-    // 3. Engine integration: red gem +4 ATK, blue gem +3 DEF, kill leech applied in combat, shop DEF -1 (clamped >= 1)
-    const content = createSandboxContent({ gold: 100, exp: 100, hp: 500, atk: 25, def: 10 });
-    const g = content.floors[0].grid;
-    g[5][6] = { tile: 'floor', itemId: 'gem_red' };
-    g[5][7] = { tile: 'floor', itemId: 'gem_blue' };
-    g[5][8] = { tile: 'floor', monsterId: 'skeleton' }; // hp 100 -> 8% leech = +8 HP
-    g[4][5] = { tile: 'floor', npcId: 'npc_altar_1' }; // option 'def' has def: 2 -> penalized to 1
-    content.shops.elder_1.options.push(
-      { id: 'def5', label: '防御 +5', cost: 30, def: 5 },
-      { id: 'def1', label: '微防 +1', cost: 10, def: 1 },
-    );
-    g[6][5] = { tile: 'floor', npcId: 'npc_elder_1' };
-
-    const eng = new GameEngine(content, {
-      heroClass: 'berserker',
-      saveManager: new SaveManager(createMemoryStorage()),
+  it('applies vampire + silver_cross + thorns + triple_hit combos and calculateHolyWaterHeal (* 5, floor 600)', () => {
+    // Combo: vampire (0.25) + thorns (0.2) + triple_hit + undead + Silver Cross (Rank 0 Arcanist)
+    const p = makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 30, def: 20, hasSilverCross: true }); // power 50 (Rank 0)
+    const m = makeMonster({
+      hp: 100,
+      atk: 30,
+      def: 10,
+      traits: ['vampire', 'thorns', 'triple_hit'],
+      tags: ['undead'],
     });
+    // base = 20, cross = 40 -> rounds = ceil(100/40) = 3 -> monsterHits = (3-1)*3 = 6 -> turnDmg = 6 * (30-20) = 60
+    // vampireDrain = floor(1000 * 0.25) = 250
+    // thornsDamage = 3 * ceil(40 * 0.2) = 24
+    // total = 250 + 60 + 24 = 334
+    const prev = calculateCombatPreview(p, m, 'classic');
+    expect(prev.hasCrossBonus).toBe(true);
+    expect(prev.playerDmgPerHit).toBe(40);
+    expect(prev.rounds).toBe(3);
+    expect(prev.monsterHits).toBe(6);
+    expect(prev.vampireDrain).toBe(250);
+    expect(prev.thornsDamage).toBe(24);
+    expect(prev.damage).toBe(334);
 
-    // Check shop DEF penalty via getEffectiveShopOption & buyShopOption
-    const effAltarDef = eng.getEffectiveShopOption('altar_1', 'def')!;
-    expect(effAltarDef.originalDef).toBe(2);
-    expect(effAltarDef.def).toBe(1);
-    expect(effAltarDef.defPenalized).toBe(true);
-
-    const effElderDef5 = eng.getEffectiveShopOption('elder_1', 'def5')!;
-    expect(effElderDef5.originalDef).toBe(5);
-    expect(effElderDef5.def).toBe(4);
-    expect(effElderDef5.defPenalized).toBe(true);
-
-    // Clamped at minimum 1
-    const effElderDef1 = eng.getEffectiveShopOption('elder_1', 'def1')!;
-    expect(effElderDef1.originalDef).toBe(1);
-    expect(effElderDef1.def).toBe(1);
-    expect(effElderDef1.defPenalized).toBe(false);
-
-    expect(eng.move('up').ok).toBe(true);
-    const defBeforeShop = eng.getState().player.def;
-    expect(eng.buyShopOption('altar_1', 'def').ok).toBe(true);
-    expect(eng.getState().player.def).toBe(defBeforeShop + 1); // 2 - 1 = 1!
-    eng.closeShop();
-
-    expect(eng.move('down').ok).toBe(true);
-    const defBeforeElder = eng.getState().player.def;
-    expect(eng.buyShopOption('elder_1', 'def5').ok).toBe(true);
-    expect(eng.getState().player.def).toBe(defBeforeElder + 4); // 5 - 1 = 4!
-    expect(eng.buyShopOption('elder_1', 'def1').ok).toBe(true);
-    expect(eng.getState().player.def).toBe(defBeforeElder + 4 + 1); // clamped >= 1
-    eng.closeShop();
-
-    // Red gem (+4 ATK) and Blue gem (+3 DEF)
-    const atkBeforeGem = eng.getState().player.atk;
-    const defBeforeGem = eng.getState().player.def;
-    expect(eng.move('right').ok).toBe(true); // gem_red -> +4 ATK
-    expect(eng.getState().player.atk).toBe(atkBeforeGem + 4);
-    expect(eng.move('right').ok).toBe(true); // gem_blue -> +3 DEF
-    expect(eng.getState().player.def).toBe(defBeforeGem + 3);
-
-    // Fight skeleton and verify killLeechHeal applied to HP
-    const hpBeforeFight = eng.getState().player.hp;
-    const skelPrev = eng.getCombatPreview('skeleton');
-    expect(skelPrev.killLeechHeal).toBe(8);
-    expect(skelPrev.hasFirstHitBurst).toBe(true);
-    const fightRes = eng.move('right');
-    expect(fightRes.ok).toBe(true);
-    const winEvt = fightRes.events.find((e) => e.type === 'combat_win');
-    expect(winEvt?.type === 'combat_win' && winEvt.killLeechHeal).toBe(8);
-    expect(winEvt?.type === 'combat_win' && winEvt.hasFirstHitBurst).toBe(true);
-    expect(eng.getState().player.hp).toBe(hpBeforeFight - skelPrev.damage + skelPrev.postKillHeal);
-  });
-
-  it('applies Arcanist passives: 50% DEF magic mitigation, +25% gold, +20% exp, 85% gold shop discount (not EXP), extra starter keys', () => {
-    // 1. 50% DEF magic mitigation (floored)
-    const magicM = makeMonster({ hp: 45, atk: 35, def: 5, traits: ['magic'] });
-    const arcEven = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 20 }), // floor(20 * 0.5) = 10
-      magicM,
-    );
-    expect(arcEven.magicMitigated).toBe(10);
-    expect(arcEven.monsterDmgPerHit).toBe(25); // 35 - 10
-    expect(arcEven.rounds).toBe(3); // 45 / 15
-    expect(arcEven.damage).toBe(50); // 2 hits * 25
-
-    const arcOdd = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 21 }), // floor(21 * 0.5) = 10
-      magicM,
-    );
-    expect(arcOdd.magicMitigated).toBe(10);
-    expect(arcOdd.monsterDmgPerHit).toBe(25);
-
-    const arcFullNegate = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 70 }), // floor(70 * 0.5) = 35
-      magicM,
-    );
-    expect(arcFullNegate.magicMitigated).toBe(35);
-    expect(arcFullNegate.monsterDmgPerHit).toBe(0);
-    expect(arcFullNegate.damage).toBe(0);
-    expect(arcFullNegate.severity).toBe('zero');
-
-    // 2. Engine integration: +25% gold (ceil), +20% exp (ceil), 85% gold shop discount (EXP shop untouched), 2Y/1B starter keys
-    const content = createSandboxContent();
-    const g = content.floors[0].grid;
-    // slime_green has gold=5, exp=2 -> Arcanist gets ceil(5*1.25)=7 gold, ceil(2*1.2)=3 exp
-    // skeleton has gold=12, exp=8 -> Arcanist gets ceil(12*1.25)=15 gold, ceil(8*1.2)=10 exp
-    g[5][6] = { tile: 'floor', monsterId: 'slime_green' };
-    g[5][7] = { tile: 'floor', monsterId: 'skeleton' };
-    g[4][5] = { tile: 'floor', npcId: 'npc_altar_1' }; // gold shop: 20 -> 17, 40 -> 34, 60 -> 51
-    g[6][5] = { tile: 'floor', npcId: 'npc_elder_1' }; // exp shop: 30 -> 30 (no discount)
-
-    const eng = new GameEngine(content, {
-      heroClass: 'arcanist',
-      saveManager: new SaveManager(createMemoryStorage()),
-    });
-    // Verify starter keys
-    expect(eng.getState().player.keys).toEqual({ yellow: 2, blue: 1, red: 0 });
-
-    // Fight slime_green
-    const r1 = eng.move('right');
-    expect(r1.ok).toBe(true);
-    expect(eng.getState().player.gold).toBe(7); // ceil(5 * 1.25) = 7
-    expect(eng.getState().player.exp).toBe(3); // ceil(2 * 1.2) = 3
-    const win1 = r1.events.find((e) => e.type === 'combat_win');
-    expect(win1?.type === 'combat_win' && win1.gold).toBe(7);
-    expect(win1?.type === 'combat_win' && win1.exp).toBe(3);
-
-    // Give enough gold/exp to verify gold shop 85% discount vs EXP shop no discount
-    eng.loadState({
-      ...eng.getState(),
-      player: { ...eng.getState().player, gold: 102, exp: 30, atk: 25 },
-    });
-
-    // Gold shop 1st buy: raw 20 -> round(20 * 0.85) = 17
-    const eff1 = eng.getEffectiveShopOption('altar_1', 'atk')!;
-    expect(eff1.originalCost).toBe(20);
-    expect(eff1.cost).toBe(17);
-    expect(eff1.discounted).toBe(true);
-    expect(eng.getShopOptionCost('altar_1', 'atk')).toBe(17);
-
-    expect(eng.move('up').ok).toBe(true);
-    expect(eng.buyShopOption('altar_1', 'atk').ok).toBe(true);
-    expect(eng.getState().player.gold).toBe(102 - 17);
-
-    // Gold shop 2nd buy: raw 40 -> round(40 * 0.85) = 34
-    expect(eng.getShopOptionCost('altar_1', 'def')).toBe(34);
-    expect(eng.buyShopOption('altar_1', 'def').ok).toBe(true);
-    expect(eng.getState().player.gold).toBe(102 - 17 - 34);
-
-    // Gold shop 3rd buy: raw 60 -> round(60 * 0.85) = 51 (exact remaining gold!)
-    expect(eng.getShopOptionCost('altar_1', 'hp')).toBe(51);
-    expect(eng.buyShopOption('altar_1', 'hp').ok).toBe(true);
-    expect(eng.getState().player.gold).toBe(0);
-    eng.closeShop();
-
-    // EXP shop MUST NOT receive goldShopDiscount
-    const effExp = eng.getEffectiveShopOption('elder_1', 'atk5')!;
-    expect(effExp.originalCost).toBe(30);
-    expect(effExp.cost).toBe(30);
-    expect(effExp.discounted).toBe(false);
-    expect(eng.move('down').ok).toBe(true);
-    expect(eng.buyShopOption('elder_1', 'atk5').ok).toBe(true);
-    expect(eng.getState().player.exp).toBe(0);
-    eng.closeShop();
+    // Holy Water v4 scaling: max(600, (atk + def) * 5)
+    expect(calculateHolyWaterHeal({ atk: 10, def: 10 })).toBe(600);
+    expect(calculateHolyWaterHeal({ atk: 60, def: 60 })).toBe(600);
+    expect(calculateHolyWaterHeal({ atk: 120, def: 100 })).toBe(1100);
+    expect(calculateHolyWaterHeal({ atk: 600, def: 600 })).toBe(6000);
   });
 });
 
 // =============================================================================
-// 5. Exact 3-Class nextAtkThreshold & nextDefThreshold Verification
+// 2. 7-Tier Gear -> 6-Stage Hero Progression & Dual Difficulty Scaling
 // =============================================================================
 
-describe('v3 Exact nextAtkThreshold & nextDefThreshold Across All 3 Classes', () => {
-  it('computes minimal exact nextAtkThreshold and nextDefThreshold for Paladin, Berserker (1.6x first strike), and Arcanist (DEF vs magic)', () => {
-    const cases: Array<{ label: string; player: CombatPlayerStats; monster: MonsterDef }> = [
-      // Paladin cases
+describe('v4 7-Tier Gear -> 6-Stage Progression & Classic vs Casual Difficulty', () => {
+  it('computes Hero Level (step 30), 7-Tier getEquipTier -> 6-Stage computeHeroRank, and rank progress', () => {
+    expect(HERO_RANKS).toHaveLength(6);
+
+    // computeHeroLevel: 1 + floor(max(0, atk + def - 20) / 30)
+    expect(computeHeroLevel({ atk: 5, def: 5 })).toBe(1);
+    expect(computeHeroLevel({ atk: 10, def: 10 })).toBe(1);
+    expect(computeHeroLevel({ atk: 25, def: 24 })).toBe(1); // 49
+    expect(computeHeroLevel({ atk: 25, def: 25 })).toBe(2); // 50
+    expect(computeHeroLevel({ atk: 40, def: 40 })).toBe(3); // 80
+    expect(computeHeroLevel({ atk: 500, def: 500 })).toBe(33); // 1000 -> 1 + 32
+
+    // 7-tier gear -> 6-stage rank mapping
+    expect(getEquipTier(null)).toBe(0);
+    expect(getEquipTier('sword_iron')).toBe(1);
+    expect(getEquipTier('shield_steel')).toBe(2);
+    expect(getEquipTier('sword_silver')).toBe(3);
+    expect(getEquipTier('shield_frost')).toBe(4);
+    expect(getEquipTier('sword_molten')).toBe(5);
+    expect(getEquipTier('shield_holy')).toBe(6);
+    expect(getEquipTier('sword_ember')).toBe(7);
+
+    expect(mapEquipTierToRank(0)).toBe(0);
+    expect(mapEquipTierToRank(1)).toBe(1);
+    expect(mapEquipTierToRank(2)).toBe(2);
+    expect(mapEquipTierToRank(3)).toBe(2);
+    expect(mapEquipTierToRank(4)).toBe(3);
+    expect(mapEquipTierToRank(5)).toBe(4);
+    expect(mapEquipTierToRank(6)).toBe(4);
+    expect(mapEquipTierToRank(7)).toBe(5);
+
+    // Pure power-sum thresholds: 0 / 52 / 140 / 320 / 620 / 1050
+    expect(computeHeroRank({ atk: 25, def: 26 })).toBe(0); // 51
+    expect(computeHeroRank({ atk: 26, def: 26 })).toBe(1); // 52
+    expect(computeHeroRank({ atk: 70, def: 69 })).toBe(1); // 139
+    expect(computeHeroRank({ atk: 70, def: 70 })).toBe(2); // 140
+    expect(computeHeroRank({ atk: 160, def: 159 })).toBe(2); // 319
+    expect(computeHeroRank({ atk: 160, def: 160 })).toBe(3); // 320
+    expect(computeHeroRank({ atk: 310, def: 309 })).toBe(3); // 619
+    expect(computeHeroRank({ atk: 310, def: 310 })).toBe(4); // 620
+    expect(computeHeroRank({ atk: 525, def: 524 })).toBe(4); // 1049
+    expect(computeHeroRank({ atk: 525, def: 525 })).toBe(5); // 1050
+
+    // Gear-tier triggers override low power
+    expect(computeHeroRank({ atk: 10, def: 10, sword: 'sword_frost' })).toBe(3);
+    expect(computeHeroRank({ atk: 10, def: 10, shield: 'shield_molten' })).toBe(4);
+    expect(computeHeroRank({ atk: 10, def: 10, sword: 'sword_ember' })).toBe(5);
+
+    const prog0 = getNextHeroRankProgress({ atk: 13, def: 13 }); // power 26 / 52
+    expect(prog0.currentRank).toBe(0);
+    expect(prog0.targetPower).toBe(52);
+    expect(prog0.progressRatio).toBeCloseTo(0.5, 5);
+  });
+
+  it('enforces Classic Precision tightening vs Casual generosity across rank heals, class tuning, monster scaling, and starter keys', () => {
+    // 1. Rank post-kill heals: Classic [0,0,0,10,25,50] vs Casual [0,0,0,35,80,150]
+    const classicHeals = ([0, 1, 2, 3, 4, 5] as HeroRank[]).map((r) =>
+      getEffectiveRankPostKillHeal(r, 'classic'),
+    );
+    const casualHeals = ([0, 1, 2, 3, 4, 5] as HeroRank[]).map((r) =>
+      getEffectiveRankPostKillHeal(r, 'casual'),
+    );
+    expect(classicHeals).toEqual([0, 0, 0, 10, 25, 50]);
+    expect(casualHeals).toEqual([0, 0, 0, 35, 80, 150]);
+
+    // 2. Class perk tuning differences between Classic & Casual
+    const palC = getEffectiveClassNumbers('paladin', 'classic');
+    const palE = getEffectiveClassNumbers('paladin', 'casual');
+    expect(palC.extraPhysReduce).toBe(1);
+    expect(palC.potionMult).toBe(1.1);
+    expect(palC.postKillHealMult).toBe(1.2);
+    expect(palE.extraPhysReduce).toBe(2);
+    expect(palE.potionMult).toBe(1.2);
+    expect(palE.postKillHealMult).toBe(1.25);
+
+    const berC = getEffectiveClassNumbers('berserker', 'classic');
+    const berE = getEffectiveClassNumbers('berserker', 'casual');
+    expect(berC.firstHitMult).toBe(1.45);
+    expect(berC.killLeechRate).toBe(0.04);
+    expect(berE.firstHitMult).toBe(1.6);
+    expect(berE.killLeechRate).toBe(0.08);
+
+    const arcC = getEffectiveClassNumbers('arcanist', 'classic');
+    const arcE = getEffectiveClassNumbers('arcanist', 'casual');
+    expect(arcC.magicDefRatio).toBe(0.4);
+    expect(arcC.goldMult).toBe(1.15);
+    expect(arcC.expMult).toBe(1.15);
+    expect(arcC.goldShopDiscount).toBe(0.9);
+    expect(arcE.magicDefRatio).toBe(0.5);
+    expect(arcE.goldMult).toBe(1.25);
+    expect(arcE.expMult).toBe(1.2);
+    expect(arcE.goldShopDiscount).toBe(0.85);
+
+    // 3. Monster scaling: 1.0x in Classic vs 0.88x (HP, ATK, auraDamage) in Casual
+    const rawM = makeMonster({ hp: 1000, atk: 200, def: 100, auraDamage: 100 });
+    expect(getEffectiveMonster(rawM, 'classic')).toBe(rawM);
+    const casualM = getEffectiveMonster(rawM, 'casual');
+    expect(casualM.hp).toBe(880);
+    expect(casualM.atk).toBe(176);
+    expect(casualM.def).toBe(100); // DEF unchanged
+    expect(casualM.auraDamage).toBe(88);
+
+    // 4. Casual bonus starting keys (+2Y/+1B) on top of class base keys
+    expect(DIFFICULTY_DEFS.classic.extraStartKeys).toEqual({ yellow: 0, blue: 0, red: 0 });
+    expect(DIFFICULTY_DEFS.casual.extraStartKeys).toEqual({ yellow: 2, blue: 1, red: 0 });
+
+    const eng = new GameEngine(createSandboxContent(), {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    eng.startNewGame('paladin', 'classic');
+    expect(eng.getDifficulty()).toBe('classic');
+    expect(eng.getState().player.keys).toEqual({ yellow: 1, blue: 0, red: 0 });
+
+    eng.startNewGame('paladin', 'casual');
+    expect(eng.getDifficulty()).toBe('casual');
+    expect(eng.getState().player.keys).toEqual({ yellow: 3, blue: 1, red: 0 });
+
+    eng.startNewGame('arcanist', 'classic');
+    expect(eng.getState().player.keys).toEqual({ yellow: 2, blue: 1, red: 0 });
+
+    eng.startNewGame('arcanist', 'casual');
+    expect(eng.getState().player.keys).toEqual({ yellow: 4, blue: 2, red: 0 });
+
+    // 5. postKillHeal never rescues hero from lethal damage (player.hp === damage -> fatal)
+    const fatalHeal = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 100, atk: 20, def: 10, sword: 'sword_ember' }),
+      makeMonster({ hp: 70, atk: 120, def: 10 }), // R5 dmg = 35 -> 2 rounds -> 1 hit * (120-10-10=100)
+      'classic',
+    );
+    expect(fatalHeal.canWin).toBe(false);
+    expect(fatalHeal.postKillHeal).toBe(0);
+
+    const surviveHeal = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 101, atk: 20, def: 10, sword: 'sword_ember' }),
+      makeMonster({ hp: 70, atk: 120, def: 10 }),
+      'classic',
+    );
+    expect(surviveHeal.canWin).toBe(true);
+    expect(surviveHeal.postKillHeal).toBe(50);
+  });
+
+  it('applies all 3 class economy/item/shop passives accurately under Classic & Casual', () => {
+    expect(HERO_CLASS_LIST.map((c) => c.id)).toEqual(['paladin', 'berserker', 'arcanist']);
+    expect(isValidHeroClass('paladin')).toBe(true);
+    expect(isValidHeroClass('unknown')).toBe(false);
+    expect(getHeroClassDef(undefined).id).toBe('paladin');
+    expect(HERO_CLASSES.paladin.startingStats).toEqual({
+      hp: 1000,
+      atk: 10,
+      def: 10,
+      keys: { yellow: 1, blue: 0, red: 0 },
+    });
+
+    // Paladin Classic: gem_blue +4 DEF, potion_red (140 * 1.1 = 154)
+    const palContent = createSandboxContent();
+    palContent.floors[0].grid[5][6] = { tile: 'floor', itemId: 'gem_blue' };
+    palContent.floors[0].grid[5][7] = { tile: 'floor', itemId: 'potion_red' };
+    const palEng = new GameEngine(palContent, {
+      heroClass: 'paladin',
+      difficulty: 'classic',
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    palEng.move('right');
+    expect(palEng.getState().player.def).toBe(14);
+    palEng.move('right');
+    expect(palEng.getState().player.hp).toBe(1000 + Math.round(ITEMS.potion_red.hp! * 1.1));
+
+    // Berserker Classic: gem_red +4 ATK, shop DEF -1 (4 -> 3, 1 -> 1), kill leech 4%
+    const berContent = createSandboxContent({ gold: 100, exp: 100, hp: 500, atk: 25, def: 10 });
+    berContent.floors[0].grid[5][6] = { tile: 'floor', itemId: 'gem_red' };
+    berContent.floors[0].grid[5][7] = { tile: 'floor', monsterId: 'skeleton' }; // hp 100 -> 4% leech = 4
+    berContent.floors[0].grid[4][5] = { tile: 'floor', npcId: 'npc_altar_1' };
+    berContent.floors[0].grid[6][5] = { tile: 'floor', npcId: 'npc_elder_1' };
+    const berEng = new GameEngine(berContent, {
+      heroClass: 'berserker',
+      difficulty: 'classic',
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    expect(berEng.getEffectiveShopOption('altar_1', 'def')?.def).toBe(3); // 4 - 1
+    expect(berEng.getEffectiveShopOption('elder_1', 'def1')?.def).toBe(1); // clamped >= 1
+    berEng.move('up');
+    berEng.buyShopOption('altar_1', 'def');
+    expect(berEng.getState().player.def).toBe(13);
+    berEng.closeShop();
+    berEng.move('right'); // gem_red +4 ATK
+    expect(berEng.getState().player.atk).toBe(29);
+    const hpBefore = berEng.getState().player.hp;
+    const prev = berEng.getCombatPreview('skeleton');
+    expect(prev.killLeechHeal).toBe(4);
+    berEng.move('right');
+    expect(berEng.getState().player.hp).toBe(hpBefore - prev.damage + prev.postKillHeal);
+
+    // Arcanist Classic (gold/exp +15%, gold shop 90%) vs Casual (gold +25%, exp +20%, gold shop 85%)
+    const arcContent = createSandboxContent({ gold: 100, exp: 30, atk: 25, def: 10 });
+    arcContent.floors[0].grid[5][6] = { tile: 'floor', monsterId: 'skeleton' }; // gold 12, exp 8
+    arcContent.floors[0].grid[4][5] = { tile: 'floor', npcId: 'npc_altar_1' }; // gold cost 20
+    arcContent.floors[0].grid[6][5] = { tile: 'floor', npcId: 'npc_elder_1' }; // exp cost 30
+    const arcClassic = new GameEngine(arcContent, {
+      heroClass: 'arcanist',
+      difficulty: 'classic',
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    expect(arcClassic.getEffectiveShopOption('altar_1', 'atk')?.cost).toBe(18); // round(20 * 0.9)
+    expect(arcClassic.getEffectiveShopOption('elder_1', 'atk5')?.cost).toBe(30); // EXP not discounted
+    arcClassic.move('right');
+    expect(arcClassic.getState().player.gold).toBe(100 + Math.ceil(12 * 1.15)); // +14
+    expect(arcClassic.getState().player.exp).toBe(30 + Math.ceil(8 * 1.15)); // +10
+
+    const arcCasual = new GameEngine(arcContent, {
+      heroClass: 'arcanist',
+      difficulty: 'casual',
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    expect(arcCasual.getEffectiveShopOption('altar_1', 'atk')?.cost).toBe(17); // round(20 * 0.85)
+    arcCasual.move('right');
+    expect(arcCasual.getState().player.gold).toBe(100 + Math.ceil(12 * 1.25)); // +15
+    expect(arcCasual.getState().player.exp).toBe(30 + Math.ceil(8 * 1.2)); // +10
+  });
+});
+
+// =============================================================================
+// 3. Exact nextAtkThreshold & nextDefThreshold (3 Classes × 8 Traits × 2 Difficulties)
+// =============================================================================
+
+describe('v4 Exact nextAtkThreshold & nextDefThreshold Across Classes, Traits & Difficulties', () => {
+  it('computes exact minimal needAtk and needDef across all 3 classes, 8 traits, rank boundaries, and both difficulties', () => {
+    const cases: Array<{
+      label: string;
+      player: CombatPlayerStats;
+      monster: MonsterDef;
+      difficulty: DifficultyMode;
+    }> = [
       {
-        label: 'Paladin Rank 0 normal',
+        label: 'Classic Paladin normal',
         player: makePlayer({ heroClass: 'paladin', hp: 1000, atk: 18, def: 10 }),
         monster: makeMonster({ hp: 100, atk: 30, def: 8 }),
+        difficulty: 'classic',
       },
       {
-        label: 'Paladin Rank 1->2 boundary crossing',
-        player: makePlayer({ heroClass: 'paladin', hp: 2000, atk: 49, def: 60 }),
-        monster: makeMonster({ hp: 310, atk: 100, def: 20 }),
+        label: 'Classic Paladin vs thorns + triple_hit',
+        player: makePlayer({ heroClass: 'paladin', hp: 4000, atk: 190, def: 150, sword: 'sword_frost' }),
+        monster: makeMonster({ hp: 900, atk: 220, def: 110, traits: ['thorns', 'triple_hit'] }),
+        difficulty: 'classic',
       },
       {
-        label: 'Paladin vs magic (null DEF threshold)',
-        player: makePlayer({ heroClass: 'paladin', hp: 2000, atk: 40, def: 30 }),
-        monster: makeMonster({ hp: 220, atk: 65, def: 15, traits: ['magic'] }),
+        label: 'Classic Paladin vs armor_pierce (even DEF -> needs +2 DEF)',
+        player: makePlayer({ heroClass: 'paladin', hp: 3000, atk: 150, def: 120, sword: 'sword_silver' }),
+        monster: makeMonster({ hp: 800, atk: 180, def: 90, traits: ['armor_pierce', 'double_hit'] }),
+        difficulty: 'classic',
       },
-      // Berserker 1.6x first-strike cases
       {
-        label: 'Berserker 2-round -> 1-shot via 1.6x first strike',
-        player: makePlayer({ heroClass: 'berserker', hp: 880, atk: 15, def: 6 }), // dmg=10, firstHit=16 vs hp=19 -> 2 rounds; +2 ATK -> dmg=12, firstHit=ceil(19.2)=20 >= 19 -> 1 round!
+        label: 'Classic Paladin vs armor_pierce (odd DEF -> needs +1 DEF)',
+        player: makePlayer({ heroClass: 'paladin', hp: 3000, atk: 150, def: 121, sword: 'sword_silver' }),
+        monster: makeMonster({ hp: 800, atk: 180, def: 90, traits: ['armor_pierce', 'double_hit'] }),
+        difficulty: 'classic',
+      },
+      {
+        label: 'Classic Berserker 1.45x first strike -> 1-shot threshold',
+        player: makePlayer({ heroClass: 'berserker', hp: 880, atk: 15, def: 6 }),
         monster: makeMonster({ hp: 19, atk: 30, def: 5 }),
+        difficulty: 'classic',
       },
       {
-        label: 'Berserker multi-round 1.6x first strike normal',
-        player: makePlayer({ heroClass: 'berserker', hp: 1200, atk: 24, def: 12 }),
-        monster: makeMonster({ hp: 175, atk: 40, def: 10 }),
+        label: 'Casual Berserker 1.6x first strike + thorns + Rank 2->3 boundary',
+        player: makePlayer({ heroClass: 'berserker', hp: 3500, atk: 169, def: 150, hasSilverCross: true }), // power 319 (Rank 2)
+        monster: makeMonster({ hp: 1400, atk: 240, def: 90, traits: ['thorns', 'first_strike'], tags: ['undead'] }),
+        difficulty: 'casual',
       },
       {
-        label: 'Berserker 1.6x + first_strike + double_hit',
-        player: makePlayer({ heroClass: 'berserker', hp: 2000, atk: 35, def: 20 }),
-        monster: makeMonster({ hp: 260, atk: 55, def: 15, traits: ['first_strike', 'double_hit'] }),
+        label: 'Classic Arcanist vs magic (0.4 DEF mitigation)',
+        player: makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 40, def: 21 }), // floor(21*0.4)=8; def 23 -> floor(23*0.4)=9 (+2 DEF!)
+        monster: makeMonster({ hp: 210, atk: 70, def: 15, traits: ['magic'] }),
+        difficulty: 'classic',
       },
       {
-        label: 'Berserker 1.6x + Silver Cross + undead + Rank 3->4 boundary',
-        player: makePlayer({ heroClass: 'berserker', hp: 5000, atk: 259, def: 200, hasSilverCross: true }), // power=459 (Rank 3)
-        monster: makeMonster({ hp: 2450, atk: 320, def: 120, tags: ['undead'] }),
+        label: 'Casual Arcanist vs magic (0.5 DEF mitigation, even DEF)',
+        player: makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 40, def: 20 }), // floor(20*0.5)=10; +2 DEF -> 11
+        monster: makeMonster({ hp: 210, atk: 70, def: 15, traits: ['magic'] }),
+        difficulty: 'casual',
       },
       {
-        label: 'Berserker vs magic (null DEF threshold)',
-        player: makePlayer({ heroClass: 'berserker', hp: 2000, atk: 50, def: 25 }),
-        monster: makeMonster({ hp: 300, atk: 80, def: 20, traits: ['magic'] }),
-      },
-      // Arcanist cases (including BOTH even & odd DEF against magic!)
-      {
-        label: 'Arcanist even DEF vs magic (needs +2 DEF to raise floor(def*0.5))',
-        player: makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 30, def: 20 }), // power=50 (Rank 1), floor(20*0.5)=10 -> need +2 DEF for 11
-        monster: makeMonster({ hp: 180, atk: 55, def: 10, traits: ['magic'] }),
-      },
-      {
-        label: 'Arcanist odd DEF vs magic (needs +1 DEF to raise floor(def*0.5))',
-        player: makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 30, def: 21 }), // power=51 (Rank 1), floor(21*0.5)=10 -> need +1 DEF for 11
-        monster: makeMonster({ hp: 180, atk: 55, def: 10, traits: ['magic'] }),
-      },
-      {
-        label: 'Arcanist vs 21F Final Boss (magic + vampire + demon + Silver Cross)',
+        label: 'Classic Arcanist vs 50F Final Boss (magic + double_hit + demon + Silver Cross)',
         player: makePlayer({
           heroClass: 'arcanist',
-          hp: 6000,
-          atk: 420,
-          def: 390,
+          hp: 15000,
+          atk: 900,
+          def: 850,
           sword: 'sword_ember',
           shield: 'shield_ember',
           hasSilverCross: true,
         }),
         monster: MONSTERS.boss_primordial_shadow,
+        difficulty: 'classic',
       },
       {
-        label: 'Arcanist Rank 4->5 boundary physical',
-        player: makePlayer({ heroClass: 'arcanist', hp: 6000, atk: 400, def: 358, hasSilverCross: true }),
-        monster: makeMonster({ hp: 3200, atk: 440, def: 250, tags: ['demon'] }),
+        label: 'Classic Berserker vs 30F Boss (armor_pierce + double_hit)',
+        player: makePlayer({
+          heroClass: 'berserker',
+          hp: 6000,
+          atk: 400,
+          def: 350,
+          sword: 'sword_frost',
+          shield: 'shield_frost',
+        }),
+        monster: MONSTERS.boss_frost_dragon_knight,
+        difficulty: 'classic',
       },
     ];
 
-    for (const { label, player, monster } of cases) {
-      const base = calculateCombatPreview(player, monster);
-      const cls = getHeroClassDef(player.heroClass);
+    for (const { label, player, monster, difficulty } of cases) {
+      const base = calculateCombatPreview(player, monster, difficulty);
+      const cls = getEffectiveClassNumbers(player.heroClass, difficulty);
 
-      // Verify nextAtkThreshold
-      if (base.rounds > 1 && base.monsterDmgPerHit > 0) {
-        expect(base.nextAtkThreshold, `${label}: expected non-null nextAtkThreshold`).not.toBeNull();
-        const { needAtk, savedHp } = base.nextAtkThreshold!;
+      if (base.nextAtkThreshold) {
+        const { needAtk, savedHp } = base.nextAtkThreshold;
         expect(needAtk, `${label}: needAtk >= 1`).toBeGreaterThanOrEqual(1);
         expect(savedHp, `${label}: savedHp > 0`).toBeGreaterThan(0);
 
-        const boostedAtk = calculateCombatPreview({ ...player, atk: player.atk + needAtk }, monster);
+        const boostedAtk = calculateCombatPreview(
+          { ...player, atk: player.atk + needAtk },
+          monster,
+          difficulty,
+        );
         expect(boostedAtk.rounds, `${label}: rounds decreased`).toBeLessThan(base.rounds);
         expect(base.damage - boostedAtk.damage, `${label}: exact ATK savedHp`).toBe(savedHp);
 
         if (needAtk > 1) {
-          const subAtk = calculateCombatPreview({ ...player, atk: player.atk + needAtk - 1 }, monster);
+          const subAtk = calculateCombatPreview(
+            { ...player, atk: player.atk + needAtk - 1 },
+            monster,
+            difficulty,
+          );
           expect(subAtk.rounds, `${label}: needAtk must be minimal`).toBe(base.rounds);
         }
       }
 
-      // Verify nextDefThreshold
       const isMagic = monster.traits.includes('magic');
       if (isMagic && cls.magicDefRatio === 0) {
-        expect(base.nextDefThreshold, `${label}: non-Arcanist magic nextDefThreshold must be null`).toBeNull();
+        expect(base.nextDefThreshold, `${label}: non-Arcanist magic DEF threshold null`).toBeNull();
       } else if (base.monsterDmgPerHit > 0 && base.monsterHits > 0) {
-        expect(base.nextDefThreshold, `${label}: expected non-null nextDefThreshold`).not.toBeNull();
+        expect(base.nextDefThreshold, `${label}: non-null nextDefThreshold`).not.toBeNull();
         const { needDef, savedHp: defSaved } = base.nextDefThreshold!;
         expect(needDef, `${label}: needDef >= 1`).toBeGreaterThanOrEqual(1);
         expect(defSaved, `${label}: defSaved > 0`).toBeGreaterThan(0);
 
-        const boostedDef = calculateCombatPreview({ ...player, def: player.def + needDef }, monster);
+        const boostedDef = calculateCombatPreview(
+          { ...player, def: player.def + needDef },
+          monster,
+          difficulty,
+        );
         expect(base.damage - boostedDef.damage, `${label}: exact DEF savedHp`).toBe(defSaved);
 
-        if (isMagic && cls.magicDefRatio > 0) {
-          expect(boostedDef.magicMitigated, `${label}: magicMitigated increased`).toBeGreaterThan(
-            base.magicMitigated,
+        if (needDef > 1) {
+          const subDef = calculateCombatPreview(
+            { ...player, def: player.def + needDef - 1 },
+            monster,
+            difficulty,
           );
-          if (needDef > 1) {
-            const subDef = calculateCombatPreview({ ...player, def: player.def + needDef - 1 }, monster);
-            expect(subDef.magicMitigated, `${label}: needDef must be minimal for magicMitigated`).toBe(
-              base.magicMitigated,
-            );
-          }
+          expect(base.damage - subDef.damage, `${label}: needDef must be minimal`).toBe(0);
         }
       }
     }
 
-    // Explicitly verify Arcanist even vs odd DEF needDef values
-    const magicM = makeMonster({ hp: 180, atk: 55, def: 10, traits: ['magic'] });
-    const evenPrev = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 30, def: 20 }),
-      magicM,
+    // Explicit armor_pierce even/odd check
+    const pierceM = makeMonster({ hp: 200, atk: 120, def: 40, traits: ['armor_pierce'] });
+    const evenPierce = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 80, def: 60 }), // floor(60*0.5)=30, floor(61*0.5)=30, floor(62*0.5)=31
+      pierceM,
+      'classic',
     );
-    expect(evenPrev.nextDefThreshold).toEqual({ needDef: 2, savedHp: evenPrev.monsterHits });
+    expect(evenPierce.nextDefThreshold?.needDef).toBe(2);
 
-    const oddPrev = calculateCombatPreview(
-      makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 30, def: 21 }),
-      magicM,
+    const oddPierce = calculateCombatPreview(
+      makePlayer({ heroClass: 'arcanist', hp: 2000, atk: 80, def: 61 }), // floor(61*0.5)=30, floor(62*0.5)=31
+      pierceM,
+      'classic',
     );
-    expect(oddPrev.nextDefThreshold).toEqual({ needDef: 1, savedHp: oddPrev.monsterHits });
+    expect(oddPierce.nextDefThreshold?.needDef).toBe(1);
   });
 });
 
 // =============================================================================
-// 6. Boss Battle Transcript Exact Single-HP Arithmetic Invariants
+// 4. Boss Battle Transcript Exact Single-HP Invariants (5 Major Bosses + Combos)
 // =============================================================================
 
-describe('v3 buildBossBattleTranscript Exact Arithmetic Invariants', () => {
-  it('matches calculateCombatPreview to the single HP across all 4 Tower Bosses + combo Boss x all 3 classes', () => {
-    const syntheticComboBoss = makeMonster({
+describe('v4 buildBossBattleTranscript Exact Single-HP Arithmetic Invariants', () => {
+  it('matches calculateCombatPreview to the single HP across all 5 Major Bosses + Thorns/TripleHit MiniBosses x 3 Classes x 2 Difficulties', () => {
+    const comboBoss = makeMonster({
       id: 'boss_blood_lord',
-      name: '全特性试炼领主',
-      hp: 1500,
-      atk: 260,
-      def: 120,
+      name: '全特性混沌魔主',
+      hp: 2600,
+      atk: 310,
+      def: 150,
       gold: 300,
       exp: 250,
-      traits: ['vampire', 'first_strike', 'double_hit'],
+      traits: ['vampire', 'first_strike', 'triple_hit', 'thorns', 'armor_pierce'],
       vampireRate: 0.2,
+      thornsRate: 0.2,
       tags: ['undead', 'boss'],
     });
 
-    const bossScenarios: Array<{
+    const scenarios: Array<{
       label: string;
       monster: MonsterDef;
       basePlayer: Omit<CombatPlayerStats, 'heroClass'>;
     }> = [
       {
-        label: '7F Skeleton Captain (double_hit + undead)',
+        label: '10F Skeleton Captain (double_hit + undead)',
         monster: MONSTERS.boss_skeleton_captain,
-        basePlayer: { hp: 1800, atk: 95, def: 75, sword: 'sword_silver', shield: 'shield_silver', hasSilverCross: false },
+        basePlayer: { hp: 2400, atk: 125, def: 105, sword: 'sword_steel', shield: 'shield_steel', hasSilverCross: false },
       },
       {
-        label: '14F Blood Lord (vampire + undead + Silver Cross)',
+        label: '20F Blood Lord (vampire + undead + Silver Cross)',
         monster: MONSTERS.boss_blood_lord,
-        basePlayer: { hp: 3800, atk: 240, def: 240, sword: 'sword_knight', shield: 'shield_knight', hasSilverCross: true },
+        basePlayer: { hp: 5000, atk: 265, def: 245, sword: 'sword_silver', shield: 'shield_silver', hasSilverCross: true },
       },
       {
-        label: '18F False Demon King (double_hit, non-demon twist)',
+        label: '30F Frost Dragon Knight (armor_pierce + double_hit)',
+        monster: MONSTERS.boss_frost_dragon_knight,
+        basePlayer: { hp: 7000, atk: 430, def: 400, sword: 'sword_frost', shield: 'shield_frost', hasSilverCross: true },
+      },
+      {
+        label: '40F False Demon King (armor_pierce + double_hit, non-demon)',
         monster: MONSTERS.boss_false_demon_king,
-        basePlayer: { hp: 5000, atk: 390, def: 390, sword: 'sword_holy', shield: 'shield_holy', hasSilverCross: true },
+        basePlayer: { hp: 9000, atk: 650, def: 620, sword: 'sword_holy', shield: 'shield_holy', hasSilverCross: true },
       },
       {
-        label: '21F Primordial Shadow (magic + demon + Silver Cross)',
+        label: '50F Primordial Shadow (magic + double_hit + demon + Silver Cross)',
         monster: MONSTERS.boss_primordial_shadow,
-        basePlayer: { hp: 8000, atk: 520, def: 440, sword: 'sword_ember', shield: 'shield_ember', hasSilverCross: true },
+        basePlayer: { hp: 22000, atk: 1020, def: 960, sword: 'sword_ember', shield: 'shield_ember', hasSilverCross: true },
       },
       {
-        label: 'Combo Stress Boss (vampire + first_strike + double_hit + undead + Silver Cross)',
-        monster: syntheticComboBoss,
-        basePlayer: { hp: 4500, atk: 240, def: 180, sword: 'sword_knight', shield: 'shield_knight', hasSilverCross: true },
+        label: '35F Forge Demon MiniBoss (thorns + triple_hit + demon + Silver Cross)',
+        monster: MONSTERS.miniboss_forge_demon,
+        basePlayer: { hp: 8000, atk: 540, def: 520, sword: 'sword_molten', shield: 'shield_molten', hasSilverCross: true },
+      },
+      {
+        label: 'Full Combo Boss (vampire + first_strike + triple_hit + thorns + armor_pierce)',
+        monster: comboBoss,
+        basePlayer: { hp: 9000, atk: 340, def: 320, sword: 'sword_frost', shield: 'shield_frost', hasSilverCross: true },
       },
     ];
 
-    for (const heroClass of ['paladin', 'berserker', 'arcanist'] as const) {
-      for (const { label, monster, basePlayer } of bossScenarios) {
-        const player: CombatPlayerStats = { ...basePlayer, heroClass };
-        const preview = calculateCombatPreview(player, monster);
-        const transcript = buildBossBattleTranscript(player, monster);
-        const tag = `[${heroClass}] ${label}`;
+    for (const difficulty of ['classic', 'casual'] as const) {
+      for (const heroClass of ['paladin', 'berserker', 'arcanist'] as const) {
+        for (const { label, monster, basePlayer } of scenarios) {
+          const player: CombatPlayerStats = { ...basePlayer, heroClass };
+          const effMonster = getEffectiveMonster(monster, difficulty);
+          const preview = calculateCombatPreview(player, monster, difficulty);
+          const transcript = buildBossBattleTranscript(player, monster, difficulty);
+          const tag = `[${difficulty}/${heroClass}] ${label}`;
 
-        expect(preview.canWin, `${tag}: scenario should be winnable`).toBe(true);
-        expect(transcript.canWin, `${tag}: canWin`).toBe(true);
-        expect(transcript.heroClass, `${tag}: heroClass`).toBe(heroClass);
-        expect(transcript.heroRank, `${tag}: heroRank`).toBe(preview.heroRank);
-        expect(transcript.initialHeroHp, `${tag}: initialHeroHp`).toBe(player.hp);
-        expect(transcript.initialBossHp, `${tag}: initialBossHp`).toBe(monster.hp);
-        expect(transcript.vampireDrain, `${tag}: vampireDrain`).toBe(preview.vampireDrain);
-        expect(transcript.rounds, `${tag}: rounds`).toBe(preview.rounds);
-        expect(transcript.totalDamage, `${tag}: totalDamage`).toBe(preview.damage);
-        expect(transcript.killLeechHeal, `${tag}: killLeechHeal`).toBe(preview.killLeechHeal);
-        expect(transcript.postKillHeal, `${tag}: postKillHeal`).toBe(preview.postKillHeal);
-        expect(transcript.finalHeroHpBeforeHeal, `${tag}: finalHeroHpBeforeHeal`).toBe(
-          player.hp - preview.damage,
-        );
-        expect(transcript.finalHeroHp, `${tag}: finalHeroHp`).toBe(
-          player.hp - preview.damage + preview.postKillHeal,
-        );
+          expect(preview.canWin, `${tag}: winnable`).toBe(true);
+          expect(transcript.canWin, `${tag}: transcript canWin`).toBe(true);
+          expect(transcript.difficulty, `${tag}: difficulty`).toBe(difficulty);
+          expect(transcript.heroClass, `${tag}: heroClass`).toBe(heroClass);
+          expect(transcript.initialBossHp, `${tag}: effMonster.hp`).toBe(effMonster.hp);
+          expect(transcript.totalDamage, `${tag}: totalDamage`).toBe(preview.damage);
+          expect(transcript.thornsDamage, `${tag}: thornsDamage`).toBe(preview.thornsDamage);
+          expect(transcript.vampireDrain, `${tag}: vampireDrain`).toBe(preview.vampireDrain);
+          expect(transcript.postKillHeal, `${tag}: postKillHeal`).toBe(preview.postKillHeal);
+          expect(transcript.finalHeroHpBeforeHeal, `${tag}: finalHeroHpBeforeHeal`).toBe(
+            player.hp - preview.damage,
+          );
+          expect(transcript.finalHeroHp, `${tag}: finalHeroHp`).toBe(
+            player.hp - preview.damage + preview.postKillHeal,
+          );
 
-        // Step-by-step exact replay validation
-        let simHeroHp = player.hp;
-        let simBossHp = monster.hp;
-        let bossDamageSum = 0;
-        let heroStrikeCount = 0;
-        let bossSubHits = 0;
-        let finisherCount = 0;
+          // Step-by-step exact replay
+          let simHeroHp = player.hp;
+          let simBossHp = effMonster.hp;
+          let totalDamageTaken = 0;
+          let totalThorns = 0;
+          let heroStrikes = 0;
+          let bossSubHits = 0;
+          let finishers = 0;
 
-        for (let i = 0; i < transcript.steps.length; i++) {
-          const step = transcript.steps[i];
-          expect(step.index, `${tag}: step index sequential`).toBe(i + 1);
+          for (let i = 0; i < transcript.steps.length; i++) {
+            const step = transcript.steps[i];
+            expect(step.index, `${tag}: sequential index`).toBe(i + 1);
 
-          if (step.kind === 'vampire_drain') {
-            expect(i, `${tag}: vampire_drain must be first step`).toBe(0);
-            expect(step.round).toBe(0);
-            expect(step.actor).toBe('boss');
-            expect(step.damage).toBe(preview.vampireDrain);
-            simHeroHp -= step.damage;
-            bossDamageSum += step.damage;
-          } else if (step.kind === 'hero_strike') {
-            heroStrikeCount++;
-            expect(step.actor).toBe('hero');
-            const expectedDmg =
-              step.round === 1 ? preview.firstHitDamage : preview.playerDmgPerHit;
-            expect(step.damage, `${tag}: hero strike round ${step.round}`).toBe(expectedDmg);
-            expect(Boolean(step.isFirstHitBurst)).toBe(
-              step.round === 1 && preview.hasFirstHitBurst,
-            );
-            expect(Boolean(step.isCrossBonus)).toBe(preview.hasCrossBonus);
-            simBossHp = Math.max(0, simBossHp - step.damage);
-            if (step.isFinisher) {
-              finisherCount++;
-              expect(simBossHp, `${tag}: finisher must bring boss HP to 0`).toBe(0);
+            if (step.kind === 'vampire_drain') {
+              expect(i).toBe(0);
+              expect(step.round).toBe(0);
+              simHeroHp -= step.damage;
+              totalDamageTaken += step.damage;
+            } else if (step.kind === 'hero_strike') {
+              heroStrikes++;
+              const expHeroDmg =
+                step.round === 1 ? preview.firstHitDamage : preview.playerDmgPerHit;
+              expect(step.damage, `${tag}: hero dmg r${step.round}`).toBe(expHeroDmg);
+              simBossHp = Math.max(0, simBossHp - step.damage);
+              const recoil = step.thornsRecoil ?? 0;
+              simHeroHp -= recoil;
+              totalThorns += recoil;
+              totalDamageTaken += recoil;
+              if (step.isFinisher) finishers++;
+            } else if (step.kind === 'boss_strike') {
+              const expHits = monster.traits.includes('triple_hit')
+                ? 3
+                : monster.traits.includes('double_hit')
+                  ? 2
+                  : 1;
+              expect(step.hitCount).toBe(expHits);
+              expect(Boolean(step.isTripleHit)).toBe(monster.traits.includes('triple_hit'));
+              expect(Boolean(step.isArmorPierce)).toBe(
+                !monster.traits.includes('magic') && monster.traits.includes('armor_pierce'),
+              );
+              expect(step.damage).toBe(preview.monsterDmgPerHit * expHits);
+              simHeroHp -= step.damage;
+              totalDamageTaken += step.damage;
+              bossSubHits += expHits;
             }
-          } else if (step.kind === 'boss_strike') {
-            expect(step.actor).toBe('boss');
-            const expectedHits = monster.traits.includes('double_hit') ? 2 : 1;
-            expect(step.hitCount).toBe(expectedHits);
-            expect(Boolean(step.isDoubleHit)).toBe(monster.traits.includes('double_hit'));
-            expect(Boolean(step.isFirstStrike)).toBe(monster.traits.includes('first_strike'));
-            expect(Boolean(step.isMagic)).toBe(monster.traits.includes('magic'));
-            if (monster.traits.includes('magic') && preview.magicMitigated > 0) {
-              expect(step.magicMitigated).toBe(preview.magicMitigated);
-            }
-            expect(step.damage).toBe(preview.monsterDmgPerHit * expectedHits);
-            simHeroHp -= step.damage;
-            bossDamageSum += step.damage;
-            bossSubHits += expectedHits;
+
+            expect(step.heroHpAfter, `${tag}: step ${step.index} heroHpAfter`).toBe(simHeroHp);
+            expect(step.bossHpAfter, `${tag}: step ${step.index} bossHpAfter`).toBe(simBossHp);
           }
 
-          expect(step.heroHpAfter, `${tag}: step ${step.index} heroHpAfter`).toBe(simHeroHp);
-          expect(step.bossHpAfter, `${tag}: step ${step.index} bossHpAfter`).toBe(simBossHp);
+          expect(totalDamageTaken, `${tag}: sum damage === preview.damage`).toBe(preview.damage);
+          expect(totalThorns, `${tag}: sum thorns === preview.thornsDamage`).toBe(preview.thornsDamage);
+          expect(heroStrikes, `${tag}: hero strikes === rounds`).toBe(preview.rounds);
+          expect(bossSubHits, `${tag}: boss sub-hits === monsterHits`).toBe(preview.monsterHits);
+          expect(simHeroHp, `${tag}: simHeroHp === finalHeroHpBeforeHeal`).toBe(
+            transcript.finalHeroHpBeforeHeal,
+          );
+          expect(simBossHp, `${tag}: boss HP === 0`).toBe(0);
+          expect(finishers, `${tag}: 1 finisher`).toBe(1);
         }
-
-        // First-strike ordering check: round 1 boss_strike precedes round 1 hero_strike
-        if (monster.traits.includes('first_strike')) {
-          const r1Steps = transcript.steps.filter((s) => s.round === 1);
-          expect(r1Steps[0]?.kind, `${tag}: first_strike acts before hero`).toBe('boss_strike');
-          expect(r1Steps[1]?.kind, `${tag}: hero acts second on first_strike`).toBe('hero_strike');
-        }
-
-        expect(bossDamageSum, `${tag}: sum of boss step damage === preview.damage`).toBe(
-          preview.damage,
-        );
-        expect(bossSubHits, `${tag}: total boss sub-hits === preview.monsterHits`).toBe(
-          preview.monsterHits,
-        );
-        expect(heroStrikeCount, `${tag}: hero strikes === preview.rounds`).toBe(preview.rounds);
-        expect(simHeroHp, `${tag}: final simulated hero HP === finalHeroHpBeforeHeal`).toBe(
-          transcript.finalHeroHpBeforeHeal,
-        );
-        expect(simBossHp, `${tag}: final boss HP === 0`).toBe(0);
-        expect(finisherCount, `${tag}: exactly 1 finisher`).toBe(1);
-        expect(transcript.steps[transcript.steps.length - 1]?.isFinisher, `${tag}: last step is finisher`).toBe(true);
       }
     }
   });
-
-  it('engine.getBossBattleTranscript matches real GameEngine.move boss combat HP to the single HP', () => {
-    for (const heroClass of ['paladin', 'berserker', 'arcanist'] as const) {
-      const content = createSandboxContent({
-        hp: 1200,
-        atk: 30,
-        def: 20,
-        sword: 'sword_knight', // Rank 3
-        hasSilverCross: true,
-      });
-      content.floors[0].grid[5][6] = { tile: 'floor', monsterId: 'boss_skeleton_captain' };
-
-      const eng = new GameEngine(content, {
-        heroClass,
-        saveManager: new SaveManager(createMemoryStorage()),
-      });
-
-      const transcript = eng.getBossBattleTranscript('boss_skeleton_captain');
-      expect(transcript.canWin).toBe(true);
-      expect(transcript.heroClass).toBe(heroClass);
-
-      const moveRes = eng.move('right');
-      expect(moveRes.ok).toBe(true);
-      expect(eng.getState().player.hp).toBe(transcript.finalHeroHp);
-    }
-  });
 });
 
 // =============================================================================
-// 7. v3 Legacy Save Migration (heroClass -> 'paladin') & Multi-Class Persistence
+// 5. v4 17x17 GameEngine Mechanics, Puzzles, Relics, BFS & Floor Summary
 // =============================================================================
 
-describe('v3 Legacy Save Migration & heroClass Persistence', () => {
-  it('defaults missing or invalid heroClass to paladin across normalizeGameState, deserializeGameState, SaveManager.load, and GameEngine.loadFromSlot', () => {
+describe('v4 17x17 GameEngine Puzzles, Hazards, Relics, BFS & Save v2', () => {
+  it('handles pressure plates (plate -> plate_active -> opens matching door_gate) and Undo rollback', () => {
+    const content = createSandboxContent({ hp: 1000, atk: 20, def: 15 });
+    const g = content.floors[0].grid;
+    g[5][6] = { tile: 'door_gate', plateId: 'gate_alpha', gateHint: '先踩踏机关压板' };
+    g[5][7] = { tile: 'floor', itemId: 'gem_red' };
+    g[4][5] = { tile: 'plate', plateId: 'gate_alpha' };
+    g[3][5] = { tile: 'door_gate', plateId: 'gate_alpha' }; // 2nd gate linked to same plate
+    g[3][6] = { tile: 'door_gate', plateId: 'gate_other' }; // unrelated gate must stay closed
+
+    const eng = new GameEngine(content, {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+
+    // Bumping locked door_gate fails cleanly
+    const blocked = eng.move('right');
+    expect(blocked.ok).toBe(false);
+    expect(blocked.events.some((e) => e.type === 'door_locked')).toBe(true);
+    expect(eng.getCell(6, 5)?.tile).toBe('door_gate');
+
+    // Step onto plate -> flips to plate_active, opens ALL matching gate_alpha doors, leaves gate_other closed!
+    const stepPlate = eng.move('up');
+    expect(stepPlate.ok).toBe(true);
+    const plateEvt = stepPlate.events.find((e) => e.type === 'plate_triggered');
+    expect(plateEvt?.type === 'plate_triggered' && plateEvt.plateId).toBe('gate_alpha');
+    expect(plateEvt?.type === 'plate_triggered' && plateEvt.openedGates.length).toBe(2);
+    expect(stepPlate.events.some((e) => e.type === 'visual_fx' && e.fx.sfx === 'plate')).toBe(true);
+    expect(eng.getCell(5, 4)?.tile).toBe('plate_active');
+    expect(eng.getCell(6, 5)?.tile).toBe('floor');
+    expect(eng.getCell(5, 3)?.tile).toBe('floor');
+    expect(eng.getCell(6, 3)?.tile).toBe('door_gate'); // unrelated gate stays shut
+
+    // Undo restores plate and both gates cleanly!
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getCell(5, 4)?.tile).toBe('plate');
+    expect(eng.getCell(6, 5)?.tile).toBe('door_gate');
+    expect(eng.getCell(5, 3)?.tile).toBe('door_gate');
+  });
+
+  it('handles terrain_frost & terrain_lava damage, fatal interception, and charm_frost / charm_flame immunity', () => {
+    const content = createSandboxContent({ hp: 200, atk: 20, def: 15 });
+    const g = content.floors[0].grid;
+    g[5][6] = { tile: 'terrain_frost' }; // default 80
+    g[5][7] = { tile: 'terrain_lava', terrainDamage: 150 }; // fatal at remaining 120 HP!
+    g[4][5] = { tile: 'floor', itemId: 'charm_frost' };
+    g[3][5] = { tile: 'floor', itemId: 'charm_flame' };
+
+    const eng = new GameEngine(content, {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+
+    expect(eng.getCellStepHazard(6, 5).terrainDmg).toBe(80);
+    expect(eng.getCellStepHazard(7, 5).terrainDmg).toBe(150);
+
+    // Step onto frost: 200 - 80 = 120 HP
+    const rFrost = eng.move('right');
+    expect(rFrost.ok).toBe(true);
+    expect(eng.getState().player.hp).toBe(120);
+    expect(rFrost.events.some((e) => e.type === 'hazard_damage')).toBe(true);
+    expect(rFrost.events.some((e) => e.type === 'visual_fx' && e.fx.sfx === 'terrain_hurt')).toBe(true);
+
+    // Attempt to step onto lava (150 >= 120 HP): intercepted BEFORE moving!
+    const rLavaFatal = eng.move('right');
+    expect(rLavaFatal.ok).toBe(false);
+    expect(eng.getState().player.hp).toBe(120);
+    expect(eng.getState().playerPos).toEqual({ x: 6, y: 5 });
+
+    // Return to (5,5), pick up charm_frost and charm_flame -> both terrains become 0 damage!
+    eng.move('left'); // (5,5)
+    eng.move('up'); // (5,4) charm_frost
+    expect(eng.getState().player.hasFrostCharm).toBe(true);
+    expect(eng.getCellStepHazard(6, 5).totalDmg).toBe(0);
+
+    eng.move('up'); // (5,3) charm_flame
+    expect(eng.getState().player.hasFlameCharm).toBe(true);
+    expect(eng.getCellStepHazard(7, 5).totalDmg).toBe(0);
+
+    // Walk across frost & lava with 0 damage!
+    eng.move('down');
+    eng.move('down');
+    const hpBefore = eng.getState().player.hp;
+    expect(eng.move('right').ok).toBe(true);
+    expect(eng.move('right').ok).toBe(true);
+    expect(eng.getState().player.hp).toBe(hpBefore);
+  });
+
+  it('handles aura_drain orthogonal step damage (classic & casual scaling), fatal pre-step interception, and clearing on kill', () => {
+    const content = createSandboxContent({ hp: 150, atk: 500, def: 300 });
+    const g = content.floors[0].grid;
+    // Place spore_wraith (aura_drain, auraDamage: 70) at (6, 4) -> affects (6, 5) orthogonally!
+    g[4][6] = { tile: 'floor', monsterId: 'spore_wraith' };
+    g[5][6] = { tile: 'floor' }; // adjacent to spore_wraith!
+    g[5][7] = { tile: 'floor' }; // safe
+
+    const engClassic = new GameEngine(content, {
+      difficulty: 'classic',
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    const classicAura = MONSTERS.spore_wraith.auraDamage!;
+    expect(classicAura).toBeGreaterThan(0);
+    expect(engClassic.getCellStepHazard(6, 5).auraDmg).toBe(classicAura);
+
+    // Step into aura tile: takes exact auraDamage
+    const rStep = engClassic.move('right');
+    expect(rStep.ok).toBe(true);
+    expect(engClassic.getState().player.hp).toBe(150 - classicAura);
+    expect(rStep.events.some((e) => e.type === 'hazard_damage')).toBe(true);
+
+    // Step to safe tile (7,5), then reduce HP <= auraDamage and verify stepping back to (6,5) is intercepted!
+    engClassic.move('right'); // (7,5)
+    engClassic.loadState({
+      ...engClassic.getState(),
+      player: { ...engClassic.getState().player, hp: classicAura },
+    });
+    const rFatalAura = engClassic.move('left');
+    expect(rFatalAura.ok).toBe(false);
+    expect(engClassic.getState().playerPos).toEqual({ x: 7, y: 5 });
+    expect(engClassic.getState().player.hp).toBe(classicAura);
+
+    // Casual difficulty scales auraDamage by 0.88
+    const engCasual = new GameEngine(content, {
+      difficulty: 'casual',
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    expect(engCasual.getCellStepHazard(6, 5).auraDmg).toBe(Math.round(classicAura * 0.88));
+
+    // Killing the aura_drain monster removes the hazard immediately
+    engCasual.move('right'); // (6,5)
+    expect(engCasual.move('up').ok).toBe(true); // kill spore_wraith at (6,4)
+    expect(engCasual.getCellStepHazard(6, 5).totalDmg).toBe(0);
+  });
+
+  it('handles Shadow Bomb (useBomb): destroys non-boss with 0 rewards, rejects boss/miniboss, unlocks gateClearFloor, and Undo restores', () => {
+    const content = createSandboxContent({ hp: 1000, atk: 10, def: 10, bombs: 2 });
+    const g = content.floors[0].grid;
+    g[5][6] = { tile: 'floor', monsterId: 'obsidian_golem' }; // regular elite -> bombable!
+    g[5][4] = { tile: 'floor', monsterId: 'boss_skeleton_captain' }; // boss -> immune!
+    g[4][5] = { tile: 'floor', monsterId: 'miniboss_rot_sentinel' }; // miniboss -> immune!
+    g[6][5] = { tile: 'floor' };
+
+    const eng = new GameEngine(content, {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+
+    // Rejects boss
+    const rBoss = eng.useBomb('left');
+    expect(rBoss.ok).toBe(false);
+    expect(eng.getState().player.bombs).toBe(2);
+    expect(eng.getCell(4, 5)?.monsterId).toBe('boss_skeleton_captain');
+
+    // Rejects miniboss
+    const rMini = eng.useBomb('up');
+    expect(rMini.ok).toBe(false);
+    expect(eng.getState().player.bombs).toBe(2);
+    expect(eng.getCell(5, 4)?.monsterId).toBe('miniboss_rot_sentinel');
+
+    // Destroys unbreakable regular elite with 0 gold / 0 exp gained!
+    const goldBefore = eng.getState().player.gold;
+    const expBefore = eng.getState().player.exp;
+    const rBomb = eng.useBomb('right');
+    expect(rBomb.ok).toBe(true);
+    expect(eng.getCell(6, 5)?.monsterId).toBeUndefined();
+    expect(eng.getState().player.bombs).toBe(1);
+    expect(eng.getState().bombsUsed).toBe(1);
+    expect(eng.getState().player.gold).toBe(goldBefore);
+    expect(eng.getState().player.exp).toBe(expBefore);
+    expect(rBomb.events.some((e) => e.type === 'visual_fx' && e.fx.sfx === 'bomb')).toBe(true);
+
+    // Undo restores monster, bombs, and bombsUsed cleanly!
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getCell(6, 5)?.monsterId).toBe('obsidian_golem');
+    expect(eng.getState().player.bombs).toBe(2);
+    expect(eng.getState().bombsUsed).toBe(0);
+  });
+
+  it('handles Symmetric Warp Feather (useWarpFeather): blocks on living-Boss floors, warps (x,y)->(16-x,16-y), triggers plate/item, blocks center/wall/monster/fatal, and Undo restores', () => {
+    const content = createSandboxContent({ hp: 1000, atk: 20, def: 15, warpFeathers: 2 });
+    const g = content.floors[0].grid;
+    // Start at (5, 5) -> symmetric target is (11, 11)
+    g[11][11] = { tile: 'plate', plateId: 'vault_exit', itemId: 'gem_red' };
+    g[10][11] = { tile: 'door_gate', plateId: 'vault_exit' };
+
+    const eng = new GameEngine(content, {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+
+    // While boss_skeleton_captain is alive at (8,8), Boss-floor spatial lock prevents warping!
+    const lockedByBoss = eng.getWarpFeatherTarget();
+    expect(lockedByBoss.valid).toBe(false);
+    expect(lockedByBoss.reason).toContain('Boss');
+    expect(eng.useWarpFeather().ok).toBe(false);
+    expect(eng.getState().player.warpFeathers).toBe(2);
+
+    // Clear the Boss -> symmetric warp unlocks cleanly!
+    eng.getState().floors[1].grid[8][8].monsterId = undefined;
+
+    const preview = eng.getWarpFeatherTarget();
+    expect(preview.from).toEqual({ x: 5, y: 5 });
+    expect(preview.to).toEqual({ x: 11, y: 11 });
+    expect(preview.valid).toBe(true);
+
+    const atkBefore = eng.getState().player.atk;
+    const rWarp = eng.useWarpFeather();
+    expect(rWarp.ok).toBe(true);
+    expect(eng.getState().playerPos).toEqual({ x: 11, y: 11 });
+    expect(eng.getState().player.warpFeathers).toBe(1);
+    expect(eng.getState().warpsUsed).toBe(1);
+    expect(eng.getState().player.atk).toBe(atkBefore + 3);
+    expect(eng.getCell(11, 11)?.tile).toBe('plate_active');
+    expect(eng.getCell(11, 10)?.tile).toBe('floor'); // vault exit gate opened!
+    expect(rWarp.events.some((e) => e.type === 'visual_fx' && e.fx.sfx === 'warp')).toBe(true);
+
+    // Undo restores position, feather count, item, plate, and gate!
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getState().playerPos).toEqual({ x: 5, y: 5 });
+    expect(eng.getState().player.warpFeathers).toBe(2);
+    expect(eng.getState().warpsUsed).toBe(0);
+    expect(eng.getCell(11, 11)?.tile).toBe('plate');
+    expect(eng.getCell(11, 11)?.itemId).toBe('gem_red');
+    expect(eng.getCell(11, 10)?.tile).toBe('door_gate');
+
+    // Blocked targets: wall, monster, NPC, door, fatal hazard, center (8,8)
+    const liveGrid = eng.getState().floors[1].grid;
+    liveGrid[11][11] = { tile: 'wall' };
+    expect(eng.getWarpFeatherTarget().valid).toBe(false);
+    expect(eng.useWarpFeather().ok).toBe(false);
+
+    liveGrid[11][11] = { tile: 'floor', monsterId: 'slime_green' };
+    expect(eng.getWarpFeatherTarget().valid).toBe(false);
+
+    liveGrid[11][11] = { tile: 'floor', npcId: 'npc_fairy' };
+    expect(eng.getWarpFeatherTarget().valid).toBe(false);
+
+    liveGrid[11][11] = { tile: 'door_yellow' };
+    expect(eng.getWarpFeatherTarget().valid).toBe(false);
+
+    liveGrid[11][11] = { tile: 'terrain_lava', terrainDamage: 1500 };
+    expect(eng.getWarpFeatherTarget().valid).toBe(false);
+
+    // Center (8,8) -> symmetric target is self -> invalid
+    eng.loadState({ ...eng.getState(), playerPos: { x: 8, y: 8 } });
+    expect(eng.getWarpFeatherTarget().valid).toBe(false);
+  });
+
+  it('preserves core GameEngine regressions: fatal intercept, rank/level Undo, wall_cracked, Pickaxe/HolyWater, equipment no-downgrade, stairs/teleporter, and CC Dual Endings', () => {
+    // 1. Fatal bump intercepted cleanly
+    const eng = new GameEngine(createSandboxContent(), {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    const hpStart = eng.getState().player.hp;
+    const fatalRes = eng.move('left'); // obsidian_golem
+    expect(fatalRes.ok).toBe(false);
+    expect(fatalRes.events.some((e) => e.type === 'combat_blocked')).toBe(true);
+    expect(eng.getState().player.hp).toBe(hpStart);
+    expect(eng.getState().steps).toBe(0);
+    expect(eng.canUndo()).toBe(false);
+
+    // 2. Fair wall_cracked reveal + Undo
+    expect(eng.move('up').ok).toBe(true);
+    expect(eng.getCell(5, 4)?.tile).toBe('floor');
+    expect(eng.getState().discoveredSecrets).toEqual(['f1_secret_1']);
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getCell(5, 4)?.tile).toBe('wall_cracked');
+    expect(eng.getState().discoveredSecrets).toEqual([]);
+
+    // 3. Pickaxe + Holy Water (* 5 scaling)
+    const engRelic = new GameEngine(
+      createSandboxContent({ pickaxes: 1, holyWaters: 1, hp: 200, atk: 80, def: 60 }),
+      { saveManager: new SaveManager(createMemoryStorage()) },
+    );
+    expect(engRelic.move('down').ok).toBe(false); // wall_sealed
+    expect(engRelic.usePickaxe().ok).toBe(true);
+    expect(engRelic.getCell(5, 6)?.tile).toBe('floor');
+    expect(engRelic.getState().player.pickaxes).toBe(0);
+    expect(engRelic.useHolyWater().ok).toBe(true);
+    expect(engRelic.getState().player.hp).toBe(200 + Math.max(600, (80 + 60) * 5)); // 200 + 700 = 900
+
+    // 4. Equipment upgrade without downgrade + rank_up / level_up + Undo
+    const eqContent = createSandboxContent({ hp: 1000, atk: 10, def: 10 });
+    eqContent.floors[0].grid[5][6] = { tile: 'floor', itemId: 'sword_iron' }; // +12 (T1 -> R1)
+    eqContent.floors[0].grid[5][7] = { tile: 'floor', itemId: 'sword_frost' }; // +86 (T4 -> R3, power 106 -> Lv.3)
+    eqContent.floors[0].grid[5][8] = { tile: 'floor', itemId: 'sword_steel' }; // weaker than frost -> no downgrade!
+    const engEq = new GameEngine(eqContent, {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+    const r1 = engEq.move('right');
+    expect(r1.events.some((e) => e.type === 'rank_up')).toBe(true);
+    expect(engEq.getHeroRank()).toBe(1);
+    const r2 = engEq.move('right');
+    expect(r2.events.some((e) => e.type === 'rank_up')).toBe(true);
+    expect(r2.events.some((e) => e.type === 'level_up')).toBe(true);
+    expect(engEq.getHeroRank()).toBe(3);
+    expect(engEq.getState().player.atk).toBe(10 + 86);
+    engEq.move('right'); // weaker sword_steel must NOT downgrade
+    expect(engEq.getState().player.sword).toBe('sword_frost');
+    expect(engEq.getState().player.atk).toBe(10 + 86);
+    engEq.undo();
+    engEq.undo();
+    expect(engEq.getHeroRank()).toBe(1);
+    expect(engEq.getState().highestRankReached).toBe(1);
+
+    // 5. Doors, stairs, auto-save, Floor Teleporter, and Dual Endings carrying difficulty/heroClass/bombsUsed/warpsUsed
     const storage = createMemoryStorage();
     const saveManager = new SaveManager(storage);
-    const engine = new GameEngine(
-      createSandboxContent({ hp: 900, atk: 50, def: 40, sword: 'sword_silver' }),
-      { heroClass: 'arcanist', saveManager },
+    const endContent = createSandboxContent({
+      hasTeleporter: true,
+      keys: { yellow: 1, blue: 0, red: 0 },
+      atk: 30,
+      def: 20,
+    });
+    endContent.floors[0].grid[5][4] = { tile: 'floor', npcId: 'npc_princess' };
+    const engEnd = new GameEngine(endContent, {
+      heroClass: 'berserker',
+      difficulty: 'classic',
+      saveManager,
+    });
+    engEnd.move('right'); // fight slime
+    engEnd.move('right'); // step to (6,5)
+    engEnd.move('right'); // open yellow door
+    engEnd.move('right'); // step to (7,5)
+    engEnd.move('right'); // stairs_up -> 2F
+    expect(engEnd.getState().floor).toBe(2);
+    expect(saveManager.hasSave('auto_floor')).toBe(true);
+    expect(engEnd.teleportTo(1).ok).toBe(true);
+    expect(engEnd.getState().floor).toBe(1);
+
+    // Walk back to (5,5) and trigger dual endings via CC
+    engEnd.move('left');
+    engEnd.move('left');
+    const snap = engEnd.serialize();
+    expect(engEnd.move('left').ok).toBe(true); // npc_princess
+    expect(engEnd.chooseDialogueOption('choose_seal').ok).toBe(true);
+    expect(engEnd.getState().ending?.endingId).toBe('seal');
+    expect(engEnd.getState().ending?.difficulty).toBe('classic');
+    expect(engEnd.getState().ending?.heroClass).toBe('berserker');
+
+    expect(engEnd.loadState(snap).ok).toBe(true);
+    expect(engEnd.move('left').ok).toBe(true);
+    expect(engEnd.chooseDialogueOption('choose_dawn').ok).toBe(true);
+    expect(engEnd.getState().ending?.endingId).toBe('dawn');
+  });
+
+  it('computes BFS findSafePath avoiding walls, monsters, doors, hazards, and intermediate stairs, and computes accurate getFloorSummary', () => {
+    const content = createSandboxContent({ hp: 1000, atk: 20, def: 15 });
+    const g = createEmptyGrid();
+    // Build a corridor from (2,2) to (6,2) with frost hazard at (4,2) forcing a detour around y=3
+    g[2][4] = { tile: 'terrain_frost', terrainDamage: 90 };
+    g[3][3] = { tile: 'floor', monsterId: 'spore_wraith' }; // aura affects (3,2),(3,4),(2,3),(4,3)!
+    g[2][6] = { tile: 'floor', itemId: 'gem_red' };
+    g[1][2] = { tile: 'wall_cracked', secretId: 'bfs_sec' };
+    g[10][10] = { tile: 'floor', monsterId: 'boss_skeleton_captain' };
+    g[10][11] = { tile: 'floor', itemId: 'key_blue' };
+    g[10][12] = { tile: 'floor', itemId: 'potion_big' };
+    g[10][13] = { tile: 'floor', itemId: 'bomb' };
+
+    content.floors[0].grid = g;
+    content.floors[0].downSpawn = { x: 2, y: 2 };
+
+    const eng = new GameEngine(content, {
+      saveManager: new SaveManager(createMemoryStorage()),
+    });
+
+    // Direct tile (4,2) is frost hazard -> findSafePath returns null
+    expect(eng.findSafePath(4, 2)).toBeNull();
+    // Tile (3,2) is adjacent to spore_wraith (aura_drain) -> findSafePath returns null
+    expect(eng.findSafePath(3, 2)).toBeNull();
+
+    // Path to (6,2) exists safely via detour (e.g. down/around avoiding both frost & aura!)
+    const path = eng.findSafePath(6, 2);
+    expect(path).not.toBeNull();
+    expect(path!.length).toBeGreaterThan(4);
+
+    // Execute every step in safe path and verify ZERO HP lost!
+    const hpBefore = eng.getState().player.hp;
+    for (const dir of path!) {
+      expect(eng.move(dir).ok).toBe(true);
+    }
+    expect(eng.getState().playerPos).toEqual({ x: 6, y: 2 });
+    expect(eng.getState().player.hp).toBe(hpBefore);
+
+    // Verify getFloorSummary counts remaining entities accurately
+    const summary = eng.getFloorSummary(1)!;
+    expect(summary.floor).toBe(1);
+    expect(summary.visited).toBe(true);
+    expect(summary.monstersLeft).toBe(2); // spore_wraith + boss_skeleton_captain
+    expect(summary.bossLeft).toBe(true);
+    expect(summary.gemsLeft).toBe(0); // picked up (6,2)
+    expect(summary.keysLeft).toBe(1);
+    expect(summary.potionsLeft).toBe(1);
+    expect(summary.relicsLeft).toBe(1); // bomb
+    expect(summary.secretsLeft).toBe(1); // wall_cracked at (2,1)
+    expect(eng.getAllFloorSummaries()).toHaveLength(2);
+  });
+
+  it('persists v2 saves with heroClass/difficulty/relics and cleanly rejects incompatible v1 (11x11) saves', () => {
+    const storage = createMemoryStorage();
+    const saveManager = new SaveManager(storage);
+    const eng = new GameEngine(
+      createSandboxContent({ hp: 900, atk: 55, def: 45, bombs: 2, warpFeathers: 1, hasFrostCharm: true }),
+      { heroClass: 'arcanist', difficulty: 'casual', saveManager },
     );
 
-    // 1. Round-trip Arcanist save cleanly preserves heroClass in meta, state.player, and ending
-    const metaArc = engine.saveToSlot('slot_1');
-    expect(metaArc.heroClass).toBe('arcanist');
-    expect(saveManager.load('slot_1')?.meta.heroClass).toBe('arcanist');
-    expect(saveManager.load('slot_1')?.state.player.heroClass).toBe('arcanist');
+    const meta = eng.saveToSlot('slot_1');
+    expect(meta.heroClass).toBe('arcanist');
+    expect(meta.difficulty).toBe('casual');
 
-    // Switch to Berserker and load slot_1 back -> restores Arcanist
-    engine.startNewGame('berserker');
-    expect(engine.getHeroClass()).toBe('berserker');
-    expect(engine.loadFromSlot('slot_1').ok).toBe(true);
-    expect(engine.getHeroClass()).toBe('arcanist');
+    eng.startNewGame('berserker', 'classic');
+    expect(eng.getHeroClass()).toBe('berserker');
+    expect(eng.getDifficulty()).toBe('classic');
 
-    // 2. Simulate pre-v3 legacy save completely missing heroClass in player, meta, and ending
-    const rawState = JSON.parse(serializeGameState(engine.getState())) as {
-      player: Record<string, unknown>;
-      ending: Record<string, unknown> | null;
-      [key: string]: unknown;
+    expect(eng.loadFromSlot('slot_1').ok).toBe(true);
+    expect(eng.getHeroClass()).toBe('arcanist');
+    expect(eng.getDifficulty()).toBe('casual');
+    expect(eng.getState().player.bombs).toBe(2);
+    expect(eng.getState().player.warpFeathers).toBe(1);
+    expect(eng.getState().player.hasFrostCharm).toBe(true);
+
+    // Legacy v1 save (version: 1) in storage is rejected cleanly without crashing!
+    const v1Payload = {
+      version: 1,
+      meta: { slotId: 'slot_2', savedAt: 1000, floor: 1, floorTitle: 'Old', hp: 1000, atk: 10, def: 10, gold: 0, steps: 5 },
+      state: JSON.parse(serializeGameState(eng.getState())),
     };
-    delete rawState.player.heroClass;
-    rawState.ending = {
-      endingId: 'dawn',
-      title: '斩断宿命 · 破晓结局',
-      epilogue: 'test',
-      grade: 'S',
-      steps: 100,
-      remainingHp: 900,
-      secretsFound: 1,
-      totalSecrets: 1,
+    storage.setItem('mingnova_mota_v1:slot_2', JSON.stringify(v1Payload));
+    expect(saveManager.load('slot_2')).toBeNull();
+    expect(saveManager.listSlots().slot_2).toBeNull();
+    expect(eng.loadFromSlot('slot_2').ok).toBe(false);
+
+    // 11x11 grid inside a version: 2 envelope is also rejected cleanly by isValidGameState / deserializeGameState!
+    const bad11x11State = JSON.parse(serializeGameState(eng.getState())) as {
+      floors: Record<number, { grid: CellData[][] }>;
     };
-
-    const deserialized = deserializeGameState(JSON.stringify(rawState));
-    expect(deserialized).not.toBeNull();
-    expect(deserialized?.player.heroClass).toBe('paladin');
-    expect(deserialized?.ending?.heroClass).toBe('paladin');
-
-    const legacyMeta = { ...metaArc } as Record<string, unknown>;
-    delete legacyMeta.heroClass;
-    storage.setItem(
-      'mingnova_mota_v1:slot_2',
-      JSON.stringify({ version: SAVE_VERSION, meta: legacyMeta, state: rawState }),
+    bad11x11State.floors[1].grid = Array.from({ length: 11 }, () =>
+      Array.from({ length: 11 }, () => ({ tile: 'floor' as const })),
     );
+    expect(isValidGameState(bad11x11State)).toBe(false);
+    expect(deserializeGameState(JSON.stringify(bad11x11State))).toBeNull();
 
-    const loadedLegacy = saveManager.load('slot_2');
-    expect(loadedLegacy).not.toBeNull();
-    expect(loadedLegacy?.meta.heroClass).toBe('paladin');
-    expect(loadedLegacy?.state.player.heroClass).toBe('paladin');
-    expect(loadedLegacy?.state.ending?.heroClass).toBe('paladin');
-
-    // Load into an Arcanist engine -> cleanly migrates to 'paladin'
-    expect(engine.loadFromSlot('slot_2').ok).toBe(true);
-    expect(engine.getHeroClass()).toBe('paladin');
-    expect(engine.getState().player.heroClass).toBe('paladin');
-    expect(engine.getState().ending?.heroClass).toBe('paladin');
-
-    // Invalid heroClass string also safely falls back to 'paladin'
-    const corruptClassState = JSON.parse(JSON.stringify(rawState)) as {
-      player: Record<string, unknown>;
-    };
-    corruptClassState.player.heroClass = 'dragon_slayer_invalid';
-    const normalizedCorrupt = normalizeGameState(
-      corruptClassState as unknown as ReturnType<GameEngine['getState']>,
-    );
-    expect(normalizedCorrupt.player.heroClass).toBe('paladin');
+    // Missing optional v4 fields on a valid 17x17 state normalize cleanly to defaults
+    const stripped = JSON.parse(serializeGameState(eng.getState())) as Record<string, unknown>;
+    delete stripped.difficulty;
+    delete (stripped.player as Record<string, unknown>).heroClass;
+    delete (stripped.player as Record<string, unknown>).bombs;
+    delete (stripped.player as Record<string, unknown>).warpFeathers;
+    const norm = normalizeGameState(stripped as unknown as ReturnType<GameEngine['getState']>);
+    expect(norm.difficulty).toBe('classic');
+    expect(norm.player.heroClass).toBe('paladin');
+    expect(norm.player.bombs).toBe(0);
+    expect(norm.player.warpFeathers).toBe(0);
+    expect(DEFAULT_INITIAL_PLAYER.heroClass).toBe('paladin');
   });
 });
 
 // =============================================================================
-// 8. Headless SoundEngine BGM & Boss Cinema SFX Safety (Node / Vitest)
+// 6. Headless SoundEngine 7-Track BGM & v4 SFX Safety (Node / Vitest)
 // =============================================================================
 
-describe('v3 Headless SoundEngine BGM & Boss SFX Safety (src/render/audio.ts)', () => {
-  it('runs playBgm, stopBgm, toggleBgmMute, setBgmMuted, playBossIntro, playBossFinisher, and playSfx safely in Node without throwing', () => {
+describe('v4 Headless SoundEngine 7-Track BGM & New SFX Safety (src/render/audio.ts)', () => {
+  it('runs all 7 BGM tracks (act1..act5, boss, victory) and all v4 SFX (bomb, warp, plate, terrain_hurt, boss_intro, boss_finisher) safely in Node', () => {
     const audio = new SoundEngine();
-    const tracks: readonly BgmTrack[] = ['act1', 'act2', 'act3', 'boss', 'victory'];
+    const tracks: readonly BgmTrack[] = [
+      'act1',
+      'act2',
+      'act3',
+      'act4',
+      'act5',
+      'boss',
+      'victory',
+    ];
 
     expect(audio.isBgmMuted()).toBe(false);
     expect(audio.getCurrentBgmTrack()).toBeNull();
 
-    // Play every BGM track & test idempotent re-play
     for (const track of tracks) {
       expect(() => audio.playBgm(track)).not.toThrow();
       expect(() => audio.playBgm(track)).not.toThrow();
       expect(audio.getCurrentBgmTrack()).toBe(track);
     }
 
-    // Mute / unmute toggles independently from SFX mute
-    expect(audio.isMuted()).toBe(false);
+    // Independent mute toggling
     expect(audio.toggleBgmMute()).toBe(true);
     expect(audio.isBgmMuted()).toBe(true);
     expect(audio.isMuted()).toBe(false);
-
     expect(audio.toggleBgmMute()).toBe(false);
     expect(audio.isBgmMuted()).toBe(false);
-
     expect(() => audio.setBgmMuted(true)).not.toThrow();
-    expect(audio.isBgmMuted()).toBe(true);
     expect(() => audio.setBgmMuted(false)).not.toThrow();
-    expect(audio.isBgmMuted()).toBe(false);
-
-    // Stop BGM cleanly clears current track
     expect(() => audio.stopBgm()).not.toThrow();
     expect(audio.getCurrentBgmTrack()).toBeNull();
 
-    // Boss Cinema SFX & playSfx wiring never throw headlessly
+    // v4 + Boss Cinema SFX methods & playSfx wiring
+    expect(() => audio.playBomb()).not.toThrow();
+    expect(() => audio.playWarp()).not.toThrow();
+    expect(() => audio.playPlate()).not.toThrow();
+    expect(() => audio.playTerrainHurt()).not.toThrow();
     expect(() => audio.playBossIntro()).not.toThrow();
     expect(() => audio.playBossFinisher()).not.toThrow();
-    expect(() => audio.playSfx('boss_intro')).not.toThrow();
-    expect(() => audio.playSfx('boss_finisher')).not.toThrow();
-    expect(() => audio.playHit(5)).not.toThrow();
 
-    // Singleton export is also headless-safe
-    expect(() => soundEngine.playBgm('act1')).not.toThrow();
+    for (const sfx of [
+      'bomb',
+      'warp',
+      'plate',
+      'terrain_hurt',
+      'boss_intro',
+      'boss_finisher',
+    ] as const) {
+      expect(() => audio.playSfx(sfx)).not.toThrow();
+    }
+
+    // Singleton safety
+    expect(() => soundEngine.playBgm('act5')).not.toThrow();
     expect(() => soundEngine.stopBgm()).not.toThrow();
-    expect(() => soundEngine.playBossIntro()).not.toThrow();
-    expect(() => soundEngine.playBossFinisher()).not.toThrow();
+    expect(() => soundEngine.playBomb()).not.toThrow();
+    expect(() => soundEngine.playWarp()).not.toThrow();
   });
 });
-
 

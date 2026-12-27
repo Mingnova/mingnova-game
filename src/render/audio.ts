@@ -160,24 +160,63 @@ const ACT1_LEAD: readonly number[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Track 2: 'act2' (8F-14F 诅咒回廊) — F# minor eerie gothic crypt (~116 BPM)
+// Track 2: 'act2' (11F-20F 翡翠古墓) — E Phrygian eerie verdant crypt (~112 BPM)
+// Signature flat-2 (F -> E) Phrygian mystery & haunted emerald tomb atmosphere!
 // ---------------------------------------------------------------------------
 const ACT2_CHORDS: readonly (readonly [number, number, number])[] = [
+  [E4, G4, B4],  [F4, A4, C5],  [G4, B4, D5],  [F4, A4, C5],
+  [E4, G4, B4],  [D4, F4, A4],  [F4, A4, C5],  [E4, G4, B4],
+  [A3, C4, E4],  [F4, A4, C5],  [E4, G4, B4],  [D4, F4, B4],
+  [C4, E4, G4],  [D4, F4, A4],  [F4, A4, C5],  [E4, G4, B4],
+];
+
+const ACT2_BASS_BARS: readonly (readonly [number, number])[] = [
+  [E2, B2],  [F2, C3],  [G2, D3],  [F2, C3],
+  [E2, B2],  [D3, A2],  [F2, C3],  [E2, B2],
+  [A2, E3],  [F2, C3],  [E2, B2],  [B2, F2],
+  [C3, G2],  [D3, A2],  [F2, C3],  [E2, B2],
+];
+
+const ACT2_LEAD: readonly number[] = [
+  // A section (Bars 1-8): E Phrygian emerald tomb theme
+  E5, _, F5, E5, B4, S, G4, A4,
+  F5, S, C5, A4, C5, B4, A4, _,
+  G5, _, F5, E5, D5, S, B4, G4,
+  F5, S, E5, D5, C5, S, _, _,
+  E5, _, B4, G4, A4, B4, C5, B4,
+  D5, S, A4, F4, A4, G4, F4, _,
+  F5, _, E5, D5, C5, B4, A4, F4,
+  E5, S, B4, S, E4, S, _, _,
+  // B section (Bars 9-16): echoing crypt chimes & Phrygian resolution
+  A4, S, C5, E5, G5, F5, E5, _,
+  F5, S, A5, G5, F5, E5, C5, _,
+  E5, _, G5, B5, G5, F5, E5, B4,
+  D5, S, F5, E5, D5, B4, _, _,
+  C5, S, E5, G5, F5, E5, D5, C5,
+  D5, S, F5, A5, G5, F5, E5, D5,
+  F5, S, E5, C5, F5, E5, D5, C5,
+  E5, S, F5, E5, B4, S, _, _,
+];
+
+// ---------------------------------------------------------------------------
+// Track 3: 'act3' (21F-30F 寒霜冰宫) — F# minor crystalline frost citadel (~114 BPM)
+// ---------------------------------------------------------------------------
+const ACT3_CHORDS: readonly (readonly [number, number, number])[] = [
   [Fs4, A4, Cs5], [E4, Gs4, B4],  [D4, Fs4, A4],  [Cs4, F4, Gs4],
   [Fs4, A4, Cs5], [B3, D4, Fs4],  [D4, Fs4, A4],  [Cs4, F4, Gs4],
   [D4, Fs4, A4],  [E4, Gs4, B4],  [Fs4, A4, Cs5], [Cs4, E4, Gs4],
   [B3, D4, Fs4],  [Fs4, A4, Cs5], [Gs3, B3, D4],  [Cs4, F4, Gs4],
 ];
 
-const ACT2_BASS_BARS: readonly (readonly [number, number])[] = [
+const ACT3_BASS_BARS: readonly (readonly [number, number])[] = [
   [Fs2, Cs3], [E2, B2],   [D3, A2],   [Cs3, Gs2],
   [Fs2, Cs3], [B2, Fs2],  [D3, A2],   [Cs3, Gs2],
   [D3, A2],   [E3, B2],   [Fs2, Cs3], [Cs3, Gs2],
   [B2, Fs2],  [Fs2, Cs3], [Gs2, D3],  [Cs3, Gs2],
 ];
 
-const ACT2_LEAD: readonly number[] = [
-  // A section (Bars 1-8): eerie Castlevania-inspired gothic corridor
+const ACT3_LEAD: readonly number[] = [
+  // A section (Bars 1-8): crystalline shimmering ice palace
   Fs5, _, Cs5, A4, B4, Cs5, A4, _,
   Gs4, S, B4, E5, D5, Cs5, B4, _,
   A4, S, D5, Fs5, E5, D5, Cs5, B4,
@@ -186,7 +225,7 @@ const ACT2_LEAD: readonly number[] = [
   B4, S, D5, Fs5, D5, B4, A4, _,
   D5, _, Fs5, A5, Gs5, Fs5, E5, D5,
   Cs5, S, Gs5, S, F5, S, _, _,
-  // B section (Bars 9-16): haunted blood-moon tension
+  // B section (Bars 9-16): soaring northern aurora refrain
   D5, S, Fs5, A5, Fs5, E5, D5, _,
   E5, S, Gs5, B5, Gs5, Fs5, E5, _,
   Fs5, _, E5, Cs5, A4, S, Cs5, Fs5,
@@ -198,24 +237,24 @@ const ACT2_LEAD: readonly number[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Track 3: 'act3' (15F-21F 黑曜圣殿) — C minor solemn heroic march (~124 BPM)
+// Track 4: 'act4' (31F-40F 熔岩炼狱) — C minor intense volcanic forge march (~126 BPM)
 // ---------------------------------------------------------------------------
-const ACT3_CHORDS: readonly (readonly [number, number, number])[] = [
+const ACT4_CHORDS: readonly (readonly [number, number, number])[] = [
   [C4, Eb4, G4],  [Ab3, C4, Eb4], [Bb3, D4, F4],  [G3, B3, D4],
   [C4, Eb4, G4],  [F3, Ab3, C4],  [Ab3, C4, Eb4], [G3, B3, D4],
   [Ab3, C4, Eb4], [Bb3, D4, F4],  [C4, Eb4, G4],  [G3, Bb3, D4],
   [F3, Ab3, C4],  [C4, Eb4, G4],  [Ab3, C4, Eb4], [G3, B3, D4],
 ];
 
-const ACT3_BASS_BARS: readonly (readonly [number, number])[] = [
+const ACT4_BASS_BARS: readonly (readonly [number, number])[] = [
   [C3, G2],  [Ab2, Eb3], [Bb2, F2],  [G2, D3],
   [C3, G2],  [F2, C3],   [Ab2, Eb3], [G2, D3],
   [Ab2, Eb3],[Bb2, F2],  [C3, G2],   [G2, D3],
   [F2, C3],  [C3, G2],   [Ab2, Eb3], [G2, D3],
 ];
 
-const ACT3_LEAD: readonly number[] = [
-  // A section (Bars 1-8): obsidian cathedral march
+const ACT4_LEAD: readonly number[] = [
+  // A section (Bars 1-8): oppressive molten forge march
   C5, S, G4, C5, Eb5, S, D5, C5,
   Ab4, S, C5, Eb5, D5, C5, Bb4, _,
   Bb4, S, F4, Bb4, D5, S, C5, Bb4,
@@ -224,7 +263,7 @@ const ACT3_LEAD: readonly number[] = [
   F5, S, C5, Ab4, C5, D5, Eb5, _,
   Ab5, S, G5, F5, Eb5, D5, C5, Bb4,
   G4, S, D5, S, B4, S, _, _,
-  // B section (Bars 9-16): solemn tragic destiny climax
+  // B section (Bars 9-16): tragic reckoning before 40F truth
   Eb5, S, Ab5, S, G5, F5, Eb5, _,
   F5, S, Bb5, S, Ab5, G5, F5, _,
   G5, S, Eb5, C5, G5, S, F5, Eb5,
@@ -236,7 +275,45 @@ const ACT3_LEAD: readonly number[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Track 4: 'boss' (Boss 激燃战曲) — E minor energetic 16-bit Boss theme (~148 BPM)
+// Track 5: 'act5' (41F-50F 星渊圣殿) — A minor solemn epic astral sanctum (~118 BPM)
+// ---------------------------------------------------------------------------
+const ACT5_CHORDS: readonly (readonly [number, number, number])[] = [
+  [A3, C4, E4],  [F3, A3, C4],  [G3, B3, D4],  [E3, G3, B3],
+  [A3, C4, E4],  [D4, F4, A4],  [F3, A3, C4],  [E3, Gs3, B3],
+  [F3, A3, C4],  [G3, B3, D4],  [A3, C4, E4],  [C4, E4, G4],
+  [D4, F4, A4],  [A3, C4, E4],  [F3, A3, C4],  [E3, Gs3, B3],
+];
+
+const ACT5_BASS_BARS: readonly (readonly [number, number])[] = [
+  [A2, E3], [F2, C3], [G2, D3], [E2, B2],
+  [A2, E3], [D3, A2], [F2, C3], [E2, B2],
+  [F2, C3], [G2, D3], [A2, E3], [C3, G2],
+  [D3, A2], [A2, E3], [F2, C3], [E2, B2],
+];
+
+const ACT5_LEAD: readonly number[] = [
+  // A section (Bars 1-8): majestic celestial sanctuary toward 50F
+  A4, S, E5, S, D5, C5, B4, A4,
+  C5, S, A4, F4, A4, S, _, _,
+  B4, S, D5, G5, F5, E5, D5, C5,
+  B4, S, E5, S, B4, S, _, _,
+  A4, S, C5, E5, A5, S, G5, E5,
+  F5, S, D5, A4, D5, E5, F5, _,
+  A5, S, F5, C5, F5, E5, D5, C5,
+  E5, S, Gs5, S, E5, S, _, _,
+  // B section (Bars 9-16): soaring fated rescue chorus for CC
+  F5, S, A5, S, G5, F5, E5, D5,
+  G5, S, B5, S, A5, G5, F5, E5,
+  A5, S, E5, C5, A5, S, G5, E5,
+  G5, S, E5, C5, E5, S, _, _,
+  F5, S, A5, G5, F5, E5, D5, C5,
+  E5, S, C5, A4, E5, S, D5, C5,
+  F5, S, A5, S, F5, E5, D5, C5,
+  E5, S, B4, Gs4, E5, S, _, _,
+];
+
+// ---------------------------------------------------------------------------
+// Track 6: 'boss' (Boss 激燃战曲) — E minor energetic 16-bit Boss theme (~148 BPM)
 // ---------------------------------------------------------------------------
 const BOSS_CHORDS: readonly (readonly [number, number, number])[] = [
   [E4, G4, B4],  [C4, E4, G4],   [D4, Fs4, A4],  [B3, Ds4, Fs4],
@@ -274,7 +351,7 @@ const BOSS_LEAD: readonly number[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Track 5: 'victory' (微光破晓通关曲) — F major warm heroic epilogue (~108 BPM)
+// Track 7: 'victory' (微光破晓通关曲) — F major warm heroic epilogue (~108 BPM)
 // ---------------------------------------------------------------------------
 const VICTORY_CHORDS: readonly (readonly [number, number, number])[] = [
   [F4, A4, C5],  [E4, G4, C5],  [D4, F4, A4],  [C4, E4, A4],
@@ -326,30 +403,56 @@ const BGM_TRACKS: Record<BgmTrack, BgmTrackSpec> = {
     drums: repeatPattern<DrumHit>(['k', '.', 'h', '.', '.', 'h', 's', '.'], 16),
   },
   act2: {
-    bpm: 116,
+    bpm: 112,
     leadWave: 'square',
-    leadFilterHz: 1750,
+    leadFilterHz: 1620,
     leadGain: 0.33,
     bassGain: 0.44,
     arpGain: 0.18,
-    drumGain: 0.18,
+    drumGain: 0.17,
     lead: ACT2_LEAD,
     bass: buildBassTrack(ACT2_BASS_BARS, 'gothic'),
     arp: buildArpTrack(ACT2_CHORDS, [0, 2, 1, 2, 0, 1, 2, 1]),
-    drums: repeatPattern<DrumHit>(['k', 'h', 's', 'h', 'k', '.', 's', 'h'], 16),
+    drums: repeatPattern<DrumHit>(['k', '.', 'h', 's', '.', 'h', 'k', '.'], 16),
   },
   act3: {
-    bpm: 124,
-    leadWave: 'sawtooth',
-    leadFilterHz: 1480,
-    leadGain: 0.32,
-    bassGain: 0.48,
-    arpGain: 0.16,
-    drumGain: 0.22,
+    bpm: 114,
+    leadWave: 'triangle',
+    leadFilterHz: 2150,
+    leadGain: 0.42,
+    bassGain: 0.4,
+    arpGain: 0.2,
+    drumGain: 0.13,
     lead: ACT3_LEAD,
-    bass: buildBassTrack(ACT3_BASS_BARS, 'march'),
-    arp: buildArpTrack(ACT3_CHORDS, [0, 1, 2, 1, 2, 1, 0, 1]),
+    bass: buildBassTrack(ACT3_BASS_BARS, 'warm'),
+    arp: buildArpTrack(ACT3_CHORDS, [0, 1, 2, 1, 2, 1, 0, 2]),
+    drums: repeatPattern<DrumHit>(['k', 'h', '.', 'h', 's', 'h', '.', 'h'], 16),
+  },
+  act4: {
+    bpm: 126,
+    leadWave: 'sawtooth',
+    leadFilterHz: 1520,
+    leadGain: 0.33,
+    bassGain: 0.49,
+    arpGain: 0.16,
+    drumGain: 0.24,
+    lead: ACT4_LEAD,
+    bass: buildBassTrack(ACT4_BASS_BARS, 'march'),
+    arp: buildArpTrack(ACT4_CHORDS, [0, 1, 2, 1, 2, 1, 0, 1]),
     drums: repeatPattern<DrumHit>(['k', '.', 's', '.', 'k', 'k', 's', 'h'], 16),
+  },
+  act5: {
+    bpm: 118,
+    leadWave: 'square',
+    leadFilterHz: 1880,
+    leadGain: 0.35,
+    bassGain: 0.46,
+    arpGain: 0.19,
+    drumGain: 0.19,
+    lead: ACT5_LEAD,
+    bass: buildBassTrack(ACT5_BASS_BARS, 'march'),
+    arp: buildArpTrack(ACT5_CHORDS, [0, 1, 2, 1, 0, 2, 1, 2]),
+    drums: repeatPattern<DrumHit>(['k', 'h', 's', 'h', 'k', '.', 's', 'h'], 16),
   },
   boss: {
     bpm: 148,
@@ -1662,6 +1765,138 @@ export class SoundEngine {
     });
   }
 
+  /** Shadow Bomb detonation: deep booming bass explosion + shadow crackle */
+  public playBomb(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    // Wide crackling blast noise
+    this.noise(ctx, {
+      startOffset: 0,
+      duration: 0.34,
+      gain: 0.42,
+      filterType: 'lowpass',
+      filterFreqStart: 2200,
+      filterFreqEnd: 140,
+    });
+    // Sub-bass shockwave boom
+    this.tone(ctx, {
+      type: 'sawtooth',
+      freqStart: 155,
+      freqEnd: 28,
+      startOffset: 0,
+      duration: 0.3,
+      gain: 0.38,
+      filterFreq: 640,
+    });
+    this.tone(ctx, {
+      type: 'triangle',
+      freqStart: 96,
+      freqEnd: 26,
+      startOffset: 0.015,
+      duration: 0.32,
+      gain: 0.34,
+    });
+    // Arcane shadow hiss resonance
+    this.tone(ctx, {
+      type: 'square',
+      freqStart: 392,
+      freqEnd: 146.83,
+      startOffset: 0.04,
+      duration: 0.22,
+      gain: 0.11,
+      filterFreq: 1100,
+    });
+  }
+
+  /** Symmetric Warp Feather: iridescent twin-mirror crystalline spiral shimmer */
+  public playWarp(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98];
+    notes.forEach((f, idx) => {
+      this.tone(ctx, {
+        type: 'triangle',
+        freqStart: f,
+        startOffset: idx * 0.036,
+        duration: 0.18,
+        gain: 0.18 - idx * 0.014,
+      });
+      this.tone(ctx, {
+        type: 'sine',
+        freqStart: f * 1.5,
+        startOffset: idx * 0.036 + 0.01,
+        duration: 0.16,
+        gain: 0.08,
+      });
+    });
+    this.noise(ctx, {
+      startOffset: 0.02,
+      duration: 0.24,
+      gain: 0.09,
+      filterType: 'bandpass',
+      filterFreqStart: 900,
+      filterFreqEnd: 3400,
+      q: 1.5,
+    });
+  }
+
+  /** Pressure plate activation: heavy stone click + remote portcullis gate unlock chime */
+  public playPlate(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    // Heavy stone plate click
+    this.tone(ctx, {
+      type: 'triangle',
+      freqStart: 185,
+      freqEnd: 88,
+      startOffset: 0,
+      duration: 0.09,
+      gain: 0.28,
+    });
+    this.noise(ctx, {
+      startOffset: 0.03,
+      duration: 0.14,
+      gain: 0.16,
+      filterType: 'bandpass',
+      filterFreqStart: 780,
+      filterFreqEnd: 420,
+      q: 1.4,
+    });
+    // Resonant emerald-gold unlock chime
+    const chime = [440, 659.25, 880];
+    chime.forEach((f, idx) => {
+      this.tone(ctx, {
+        type: 'triangle',
+        freqStart: f,
+        startOffset: 0.07 + idx * 0.055,
+        duration: 0.2,
+        gain: 0.18,
+      });
+    });
+  }
+
+  /** Frost/Lava hazard terrain or aura_drain sting */
+  public playTerrainHurt(): void {
+    const ctx = this.ready();
+    if (!ctx) return;
+    this.tone(ctx, {
+      type: 'sawtooth',
+      freqStart: 320,
+      freqEnd: 138,
+      startOffset: 0,
+      duration: 0.14,
+      gain: 0.2,
+      filterFreq: 1100,
+    });
+    this.noise(ctx, {
+      startOffset: 0,
+      duration: 0.12,
+      gain: 0.16,
+      filterType: 'highpass',
+      filterFreqStart: 2200,
+    });
+  }
+
   /** Dispatch a canonical SfxType emitted by GameEngine */
   public playSfx(sfx: SfxType, heroRank?: HeroRank | number): void {
     switch (sfx) {
@@ -1723,6 +1958,18 @@ export class SoundEngine {
       case 'pickaxe':
         this.playWallBreak();
         break;
+      case 'bomb':
+        this.playBomb();
+        break;
+      case 'warp':
+        this.playWarp();
+        break;
+      case 'plate':
+        this.playPlate();
+        break;
+      case 'terrain_hurt':
+        this.playTerrainHurt();
+        break;
       case 'shop_buy':
         this.playShop();
         break;
@@ -1783,6 +2030,12 @@ export class SoundEngine {
         case 'bump_blocked':
           this.playBlocked();
           return;
+        case 'plate_triggered':
+          this.playPlate();
+          return;
+        case 'hazard_damage':
+          this.playTerrainHurt();
+          return;
         case 'secret_revealed':
           this.playSecret();
           return;
@@ -1813,6 +2066,8 @@ export class SoundEngine {
           return;
         case 'item_used':
           if (ev.itemId === 'holy_water') this.playHeal();
+          else if (ev.itemId === 'bomb') this.playBomb();
+          else if (ev.itemId === 'warp_feather') this.playWarp();
           else this.playWallBreak();
           return;
         case 'undo':

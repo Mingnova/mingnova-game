@@ -1,21 +1,41 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Shared Core Types
- * Canonical IDs and data contracts shared across core, data, render, ui, and tests.
+ * 《微光魔塔》(Tower of Ember) — Shared Core Types (v4 Epic 50F × 17×17 Edition)
+ * Canonical IDs, 5-biome themes, 8 monster traits, dual difficulty scaling,
+ * 3 playable hero classes, 7-tier equipment -> 6-stage hero ascension, and puzzle contracts.
  */
 
-export const GRID_SIZE = 11;
-export const TOTAL_FLOORS = 21;
-export const SAVE_VERSION = 1;
+export const GRID_SIZE = 17;
+export const TOTAL_FLOORS = 50;
+export const SAVE_VERSION = 2;
 
-export type ActTheme = 'act1' | 'act2' | 'act3';
+export type ActTheme = 'act1' | 'act2' | 'act3' | 'act4' | 'act5';
 
-export type BgmTrack = 'act1' | 'act2' | 'act3' | 'boss' | 'victory';
+export type BgmTrack =
+  | 'act1'
+  | 'act2'
+  | 'act3'
+  | 'act4'
+  | 'act5'
+  | 'boss'
+  | 'victory';
+
+export type DifficultyMode = 'classic' | 'casual';
+
+export const DEFAULT_DIFFICULTY: DifficultyMode = 'classic';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
-export type MonsterTrait = 'first_strike' | 'double_hit' | 'magic' | 'vampire';
+export type MonsterTrait =
+  | 'first_strike'
+  | 'double_hit'
+  | 'triple_hit'
+  | 'magic'
+  | 'vampire'
+  | 'thorns'
+  | 'armor_pierce'
+  | 'aura_drain';
 
-export type MonsterTag = 'undead' | 'demon' | 'boss';
+export type MonsterTag = 'undead' | 'demon' | 'boss' | 'miniboss';
 
 export type BaseTileType =
   | 'floor'
@@ -28,6 +48,11 @@ export type BaseTileType =
   | 'door_blue'
   | 'door_red'
   | 'door_special'
+  | 'door_gate'
+  | 'plate'
+  | 'plate_active'
+  | 'terrain_frost'
+  | 'terrain_lava'
   | 'stairs_up'
   | 'stairs_down'
   | 'torch_wall';
@@ -43,58 +68,101 @@ export type ItemId =
   | 'gem_red'
   | 'gem_blue'
   | 'sword_iron'
+  | 'sword_steel'
   | 'sword_silver'
-  | 'sword_knight'
+  | 'sword_frost'
+  | 'sword_molten'
   | 'sword_holy'
   | 'sword_ember'
   | 'shield_iron'
+  | 'shield_steel'
   | 'shield_silver'
-  | 'shield_knight'
+  | 'shield_frost'
+  | 'shield_molten'
   | 'shield_holy'
   | 'shield_ember'
   | 'monster_book'
   | 'teleporter'
   | 'pickaxe'
-  | 'silver_cross';
+  | 'silver_cross'
+  | 'bomb'
+  | 'warp_feather'
+  | 'charm_frost'
+  | 'charm_flame';
 
 export type NpcId =
   | 'npc_fairy'
   | 'npc_altar_1'
   | 'npc_altar_2'
+  | 'npc_altar_3'
+  | 'npc_altar_4'
   | 'npc_elder_1'
   | 'npc_elder_2'
+  | 'npc_elder_3'
   | 'npc_scholar'
   | 'npc_merchant'
-  | 'npc_princess'
-  | 'npc_knight_spirit';
+  | 'npc_knight_spirit'
+  | 'npc_princess';
 
 export type MonsterId =
+  // Act 1: 青苔石窟 (1F – 10F)
   | 'slime_green'
   | 'slime_red'
-  | 'slime_black'
   | 'bat_small'
-  | 'bat_big'
   | 'skeleton'
-  | 'skeleton_soldier'
   | 'mage_apprentice'
+  | 'bat_big'
+  | 'slime_black'
+  | 'skeleton_soldier'
   | 'orc_guard'
+  | 'miniboss_rot_sentinel'
   | 'boss_skeleton_captain'
+  // Act 2: 翡翠古墓 (11F – 20F)
+  | 'moss_crawler'
+  | 'crypt_spider'
   | 'orc_warrior'
+  | 'vampire_bat'
   | 'skeleton_knight'
   | 'dark_mage'
+  | 'spore_wraith'
   | 'shadow_assassin'
-  | 'vampire_bat'
   | 'blood_acolyte'
+  | 'miniboss_thorn_dryad'
+  | 'boss_blood_lord'
+  // Act 3: 寒霜冰宫 (21F – 30F)
+  | 'ice_slime'
+  | 'frost_wolf'
+  | 'glacial_sentry'
+  | 'snow_witch'
+  | 'frost_stalker'
+  | 'ice_golem'
+  | 'blizzard_mage'
   | 'crimson_priest'
   | 'dark_knight'
-  | 'boss_blood_lord'
-  | 'obsidian_golem'
+  | 'miniboss_frost_alpha'
+  | 'boss_frost_dragon_knight'
+  // Act 4: 熔岩炼狱 (31F – 40F)
+  | 'ember_imp'
+  | 'magma_slime'
   | 'hell_hound'
+  | 'cinder_archer'
+  | 'obsidian_golem'
   | 'abyss_mage'
+  | 'lava_brute'
   | 'dread_knight'
   | 'crimson_vampire'
+  | 'miniboss_forge_demon'
   | 'boss_false_demon_king'
+  // Act 5: 星渊圣殿 (41F – 50F)
+  | 'astral_wisp'
+  | 'void_stalker'
+  | 'star_sentinel'
+  | 'abyss_templar'
+  | 'void_channeler'
   | 'abyss_warden'
+  | 'eclipse_vampire'
+  | 'astral_colossus'
+  | 'miniboss_twin_warden'
   | 'boss_primordial_shadow';
 
 export interface GridPos {
@@ -123,6 +191,10 @@ export interface PlayerStats {
   hasSilverCross: boolean;
   pickaxes: number;
   holyWaters: number;
+  bombs: number;
+  warpFeathers: number;
+  hasFrostCharm: boolean;
+  hasFlameCharm: boolean;
 }
 
 export interface MonsterDef {
@@ -137,6 +209,10 @@ export interface MonsterDef {
   tags: MonsterTag[];
   /** Vampire HP drain fraction at combat start (default 0.25 when 'vampire' trait is present) */
   vampireRate?: number;
+  /** Thorns recoil fraction reflected per hero strike (default 0.20 when 'thorns' trait is present) */
+  thornsRate?: number;
+  /** Fixed aura damage dealt when stepping orthogonally adjacent to this monster (default 0) */
+  auraDamage?: number;
   description?: string;
   /** Optional story flag automatically set to true when this monster is defeated */
   onDefeatFlag?: string;
@@ -163,7 +239,7 @@ export interface ItemDef {
   def?: number;
   keyColor?: keyof KeyInventory;
   keyAmount?: number;
-  /** Equipment tier 1..5 for swords/shields */
+  /** Equipment tier 1..7 for swords/shields */
   tier?: number;
 }
 
@@ -185,17 +261,21 @@ export interface CellData {
   gateFlag?: string;
   /** If true, a `door_special` opens once all monsters on this floor are defeated */
   gateClearFloor?: boolean;
-  /** Optional hint displayed when player bumps a locked `door_special` */
+  /** Optional hint displayed when player bumps a locked `door_special` or `door_gate` */
   gateHint?: string;
   /** Optional unique ID for tracking a fair secret wall (`wall_cracked`) */
   secretId?: string;
+  /** Links a `plate` tile to one or more `door_gate` tiles on the same floor */
+  plateId?: string;
+  /** Custom hazard damage for `terrain_frost` (default 80) or `terrain_lava` (default 160) */
+  terrainDamage?: number;
 }
 
 export interface FloorData {
-  floor: number; // 1..21
+  floor: number; // 1..50
   title: string;
   theme: ActTheme;
-  /** 11 rows (y = 0..10) x 11 cols (x = 0..10): grid[y][x] */
+  /** 17 rows (y = 0..16) x 17 cols (x = 0..16): grid[y][x] */
   grid: CellData[][];
   /**
    * Spawn position near stairs_down (used when ascending from floor - 1,
@@ -217,23 +297,7 @@ export type HeroClassId = 'paladin' | 'berserker' | 'arcanist';
 
 export const DEFAULT_HERO_CLASS: HeroClassId = 'paladin';
 
-export interface HeroClassDef {
-  id: HeroClassId;
-  name: string;
-  enName: string;
-  tagline: string;
-  accentColor: string;
-  glowColor: string;
-  startingStats: {
-    hp: number;
-    atk: number;
-    def: number;
-    keys: {
-      yellow: number;
-      blue: number;
-      red: number;
-    };
-  };
+export interface HeroClassTuning {
   /** Flat extra physical damage reduction per monster hit (non-magic) */
   extraPhysReduce: number;
   /** Extra DEF gained from each blue gem */
@@ -256,10 +320,179 @@ export interface HeroClassDef {
   goldMult: number;
   /** Multiplier applied to EXP earned from defeating monsters (rounded up) */
   expMult: number;
-  /** Discount multiplier for gold-currency shops (e.g. 0.85 = 15% off, rounded to nearest >= 1) */
+  /** Discount multiplier for gold-currency shops (e.g. 0.90 = 10% off, rounded to nearest >= 1) */
   goldShopDiscount: number;
+}
+
+export interface HeroClassDef extends HeroClassTuning {
+  id: HeroClassId;
+  name: string;
+  enName: string;
+  tagline: string;
+  accentColor: string;
+  glowColor: string;
+  startingStats: {
+    hp: number;
+    atk: number;
+    def: number;
+    keys: {
+      yellow: number;
+      blue: number;
+      red: number;
+    };
+  };
   perkSummary: readonly string[];
   tradeoffSummary: string;
+}
+
+export interface DifficultyDef {
+  id: DifficultyMode;
+  name: string;
+  enName: string;
+  badge: string;
+  tagline: string;
+  description: string;
+  accentColor: string;
+  /** Scaling factor applied to monster HP, ATK, and auraDamage (1.0 classic, 0.88 casual) */
+  monsterStatScale: number;
+  /** Post-kill HP heal by Hero Rank 0..5 */
+  rankPostKillHeals: readonly [number, number, number, number, number, number];
+  /** Bonus starting keys granted on new run */
+  extraStartKeys: KeyInventory;
+  /** Per-class numerical tuning under this difficulty */
+  classTuning: Record<HeroClassId, HeroClassTuning>;
+}
+
+export const DIFFICULTY_DEFS: Record<DifficultyMode, DifficultyDef> = {
+  classic: {
+    id: 'classic',
+    name: '经典精算',
+    enName: 'Classic Precision',
+    badge: '默认推荐',
+    tagline: '紧平衡资源 · 纯粹魔塔策略',
+    description:
+      '收紧战后回血与职业倍率，每一把钥匙、炸弹与对称飞羽都需要精打细算，重温正统魔塔破局快感。',
+    accentColor: '#f59e0b',
+    monsterStatScale: 1.0,
+    rankPostKillHeals: [0, 0, 0, 10, 25, 50],
+    extraStartKeys: { yellow: 0, blue: 0, red: 0 },
+    classTuning: {
+      paladin: {
+        extraPhysReduce: 1,
+        blueGemBonus: 1,
+        redGemBonus: 0,
+        potionMult: 1.1,
+        postKillHealMult: 1.2,
+        firstHitMult: 1,
+        killLeechRate: 0,
+        shopDefPenalty: 0,
+        magicDefRatio: 0,
+        goldMult: 1,
+        expMult: 1,
+        goldShopDiscount: 1,
+      },
+      berserker: {
+        extraPhysReduce: 0,
+        blueGemBonus: 0,
+        redGemBonus: 1,
+        potionMult: 1,
+        postKillHealMult: 1,
+        firstHitMult: 1.45,
+        killLeechRate: 0.04,
+        shopDefPenalty: 1,
+        magicDefRatio: 0,
+        goldMult: 1,
+        expMult: 1,
+        goldShopDiscount: 1,
+      },
+      arcanist: {
+        extraPhysReduce: 0,
+        blueGemBonus: 0,
+        redGemBonus: 0,
+        potionMult: 1,
+        postKillHealMult: 1,
+        firstHitMult: 1,
+        killLeechRate: 0,
+        shopDefPenalty: 0,
+        magicDefRatio: 0.4,
+        goldMult: 1.15,
+        expMult: 1.15,
+        goldShopDiscount: 0.9,
+      },
+    },
+  },
+  casual: {
+    id: 'casual',
+    name: '微光休闲',
+    enName: 'Ember Casual',
+    badge: '轻松畅游',
+    tagline: '宽裕回血 · 轻松探索 50 层',
+    description:
+      '怪物攻血下调 12%，额外赠送开局钥匙并保留丰厚境界回血与职业加成，适合轻松体验五幕史诗剧情。',
+    accentColor: '#38bdf8',
+    monsterStatScale: 0.88,
+    rankPostKillHeals: [0, 0, 0, 35, 80, 150],
+    extraStartKeys: { yellow: 2, blue: 1, red: 0 },
+    classTuning: {
+      paladin: {
+        extraPhysReduce: 2,
+        blueGemBonus: 1,
+        redGemBonus: 0,
+        potionMult: 1.2,
+        postKillHealMult: 1.25,
+        firstHitMult: 1,
+        killLeechRate: 0,
+        shopDefPenalty: 0,
+        magicDefRatio: 0,
+        goldMult: 1,
+        expMult: 1,
+        goldShopDiscount: 1,
+      },
+      berserker: {
+        extraPhysReduce: 0,
+        blueGemBonus: 0,
+        redGemBonus: 1,
+        potionMult: 1,
+        postKillHealMult: 1,
+        firstHitMult: 1.6,
+        killLeechRate: 0.08,
+        shopDefPenalty: 1,
+        magicDefRatio: 0,
+        goldMult: 1,
+        expMult: 1,
+        goldShopDiscount: 1,
+      },
+      arcanist: {
+        extraPhysReduce: 0,
+        blueGemBonus: 0,
+        redGemBonus: 0,
+        potionMult: 1,
+        postKillHealMult: 1,
+        firstHitMult: 1,
+        killLeechRate: 0,
+        shopDefPenalty: 0,
+        magicDefRatio: 0.5,
+        goldMult: 1.25,
+        expMult: 1.2,
+        goldShopDiscount: 0.85,
+      },
+    },
+  },
+};
+
+export const DIFFICULTY_LIST: readonly DifficultyDef[] = [
+  DIFFICULTY_DEFS.classic,
+  DIFFICULTY_DEFS.casual,
+] as const;
+
+export function isValidDifficulty(value: unknown): value is DifficultyMode {
+  return value === 'classic' || value === 'casual';
+}
+
+export function getDifficultyDef(difficulty?: DifficultyMode): DifficultyDef {
+  return difficulty && DIFFICULTY_DEFS[difficulty]
+    ? DIFFICULTY_DEFS[difficulty]
+    : DIFFICULTY_DEFS[DEFAULT_DIFFICULTY];
 }
 
 export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
@@ -276,24 +509,13 @@ export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
       def: 10,
       keys: { yellow: 1, blue: 0, red: 0 },
     },
-    extraPhysReduce: 2,
-    blueGemBonus: 1,
-    redGemBonus: 0,
-    potionMult: 1.2,
-    postKillHealMult: 1.25,
-    firstHitMult: 1,
-    killLeechRate: 0,
-    shopDefPenalty: 0,
-    magicDefRatio: 0,
-    goldMult: 1,
-    expMult: 1,
-    goldShopDiscount: 1,
+    ...DIFFICULTY_DEFS.classic.classTuning.paladin,
     perkSummary: [
-      '圣盾誓约：常驻物理减伤额外 -2',
-      '蓝宝石 +4 防，地图血瓶回血 +20%',
-      '境界战后回血额外 +25%',
+      '圣盾誓约：常驻物理减伤额外 -1',
+      '蓝宝石 +4 防，地图血瓶回血 +10%',
+      '境界战后回血额外 +20%',
     ],
-    tradeoffSummary: '前期输出偏平，应对魔攻怪需堆血或抢剑速杀',
+    tradeoffSummary: '前期输出偏平，应对魔攻与破甲怪需补攻',
   },
   berserker: {
     id: 'berserker',
@@ -308,21 +530,10 @@ export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
       def: 6,
       keys: { yellow: 1, blue: 0, red: 0 },
     },
-    extraPhysReduce: 0,
-    blueGemBonus: 0,
-    redGemBonus: 1,
-    potionMult: 1,
-    postKillHealMult: 1,
-    firstHitMult: 1.6,
-    killLeechRate: 0.08,
-    shopDefPenalty: 1,
-    magicDefRatio: 0,
-    goldMult: 1,
-    expMult: 1,
-    goldShopDiscount: 1,
+    ...DIFFICULTY_DEFS.classic.classTuning.berserker,
     perkSummary: [
-      '居合首击：每战第 1 击造成 1.6× 伤害（向上取整）',
-      '红宝石 +4 攻，斩杀立即吸取怪物 8% 最大生命',
+      '居合首击：每战第 1 击造成 1.45× 伤害（向上取整）',
+      '红宝石 +4 攻，斩杀吸取怪物 4% 最大生命',
       '高初始攻击（14 攻），轻松一刀秒杀先攻脆皮',
     ],
     tradeoffSummary: '初始血防偏低，商店每次加防-1',
@@ -340,21 +551,10 @@ export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
       def: 9,
       keys: { yellow: 2, blue: 1, red: 0 },
     },
-    extraPhysReduce: 0,
-    blueGemBonus: 0,
-    redGemBonus: 0,
-    potionMult: 1,
-    postKillHealMult: 1,
-    firstHitMult: 1,
-    killLeechRate: 0,
-    shopDefPenalty: 0,
-    magicDefRatio: 0.5,
-    goldMult: 1.25,
-    expMult: 1.2,
-    goldShopDiscount: 0.85,
+    ...DIFFICULTY_DEFS.classic.classTuning.arcanist,
     perkSummary: [
-      '秘法魔抗：50% 防御力可抵消【魔攻】伤害',
-      '击杀金币 +25%、经验 +20%，金币商店 85 折',
+      '秘法魔抗：40% 防御力可抵消【魔攻】伤害',
+      '击杀金币/经验 +15%，金币商店 9 折',
       '开局额外携带钥匙（2 黄 1 蓝），前期抢开宝库',
     ],
     tradeoffSummary: '无额外物理减伤与吸血，需借经济优势滚雪球',
@@ -375,6 +575,92 @@ export function getHeroClassDef(id?: HeroClassId): HeroClassDef {
   return id && HERO_CLASSES[id] ? HERO_CLASSES[id] : HERO_CLASSES.paladin;
 }
 
+function buildClassPerkSummary(
+  id: HeroClassId,
+  tuning: HeroClassTuning,
+): readonly string[] {
+  if (id === 'paladin') {
+    const potionPct = Math.round((tuning.potionMult - 1) * 100);
+    const healPct = Math.round((tuning.postKillHealMult - 1) * 100);
+    return [
+      `圣盾誓约：常驻物理减伤额外 -${tuning.extraPhysReduce}`,
+      `蓝宝石 +${3 + tuning.blueGemBonus} 防，地图血瓶回血 +${potionPct}%`,
+      `境界战后回血额外 +${healPct}%`,
+    ];
+  }
+  if (id === 'berserker') {
+    const leechPct = Math.round(tuning.killLeechRate * 100);
+    return [
+      `居合首击：每战第 1 击造成 ${tuning.firstHitMult}× 伤害（向上取整）`,
+      `红宝石 +${3 + tuning.redGemBonus} 攻，斩杀吸取怪物 ${leechPct}% 最大生命`,
+      '高初始攻击（14 攻），轻松一刀秒杀先攻脆皮',
+    ];
+  }
+  const magicPct = Math.round(tuning.magicDefRatio * 100);
+  const goldPct = Math.round((tuning.goldMult - 1) * 100);
+  const expPct = Math.round((tuning.expMult - 1) * 100);
+  const discountLabel =
+    tuning.goldShopDiscount === 0.9
+      ? '9 折'
+      : `${Math.round(tuning.goldShopDiscount * 100)} 折`;
+  return [
+    `秘法魔抗：${magicPct}% 防御力可抵消【魔攻】伤害`,
+    goldPct === expPct
+      ? `击杀金币/经验 +${goldPct}%，金币商店 ${discountLabel}`
+      : `击杀金币 +${goldPct}%、经验 +${expPct}%，金币商店 ${discountLabel}`,
+    '开局额外携带钥匙（2 黄 1 蓝），前期抢开宝库',
+  ];
+}
+
+/**
+ * Returns the full HeroClassDef with numerical perks scaled for the given DifficultyMode.
+ */
+export function getEffectiveClassNumbers(
+  heroClass?: HeroClassId,
+  difficulty: DifficultyMode = DEFAULT_DIFFICULTY,
+): HeroClassDef {
+  const base = getHeroClassDef(heroClass);
+  const diffDef = getDifficultyDef(difficulty);
+  const tuning = diffDef.classTuning[base.id];
+  return {
+    ...base,
+    ...tuning,
+    perkSummary: buildClassPerkSummary(base.id, tuning),
+  };
+}
+
+/**
+ * Returns the Hero Rank base post-kill heal for the given DifficultyMode.
+ */
+export function getEffectiveRankPostKillHeal(
+  rank: HeroRank,
+  difficulty: DifficultyMode = DEFAULT_DIFFICULTY,
+): number {
+  const diffDef = getDifficultyDef(difficulty);
+  return diffDef.rankPostKillHeals[rank] ?? 0;
+}
+
+/**
+ * Scales monster HP, ATK, and auraDamage according to DifficultyMode
+ * (classic = 1.0 unchanged; casual = 0.88 rounded, min 1).
+ */
+export function getEffectiveMonster(
+  monster: MonsterDef,
+  difficulty: DifficultyMode = DEFAULT_DIFFICULTY,
+): MonsterDef {
+  const scale = getDifficultyDef(difficulty).monsterStatScale;
+  if (scale === 1) return monster;
+  return {
+    ...monster,
+    hp: monster.hp > 0 ? Math.max(1, Math.round(monster.hp * scale)) : 0,
+    atk: monster.atk > 0 ? Math.max(1, Math.round(monster.atk * scale)) : 0,
+    auraDamage:
+      monster.auraDamage && monster.auraDamage > 0
+        ? Math.max(1, Math.round(monster.auraDamage * scale))
+        : monster.auraDamage,
+  };
+}
+
 export type HeroRank = 0 | 1 | 2 | 3 | 4 | 5;
 
 export interface HeroRankDef {
@@ -388,6 +674,7 @@ export interface HeroRankDef {
   requiredGearTier: number;
   flatBonusDmg: number;
   physDmgReduce: number;
+  /** Base post-kill heal in default Classic mode (use getEffectiveRankPostKillHeal for difficulty scaling) */
   postKillHeal: number;
   slashName: string;
   auraName: string;
@@ -424,8 +711,8 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     enTitle: 'Iron Vanguard',
     accentColor: '#cbd5e1',
     glowColor: 'rgba(203,213,225,0.35)',
-    unlockSummary: '铁装或攻防 ≥ 48',
-    requiredPower: 48,
+    unlockSummary: '铁装或攻防 ≥ 52',
+    requiredPower: 52,
     requiredGearTier: 1,
     flatBonusDmg: 0,
     physDmgReduce: 1,
@@ -439,8 +726,8 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     enTitle: 'Mithril Slayer',
     accentColor: '#5cc4ff',
     glowColor: 'rgba(92,196,255,0.45)',
-    unlockSummary: '银装或攻防 ≥ 110',
-    requiredPower: 110,
+    unlockSummary: '精钢/银装或攻防 ≥ 140',
+    requiredPower: 140,
     requiredGearTier: 2,
     flatBonusDmg: 4,
     physDmgReduce: 1,
@@ -454,12 +741,12 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     enTitle: 'Knight Commander',
     accentColor: '#f5c449',
     glowColor: 'rgba(245,196,73,0.5)',
-    unlockSummary: '骑士装或攻防 ≥ 240',
-    requiredPower: 240,
-    requiredGearTier: 3,
+    unlockSummary: '寒霜装或攻防 ≥ 320',
+    requiredPower: 320,
+    requiredGearTier: 4,
     flatBonusDmg: 4,
     physDmgReduce: 2,
-    postKillHeal: 35,
+    postKillHeal: 10,
     slashName: '黄金十字双斩',
     auraName: '金色纹章环',
   },
@@ -469,12 +756,12 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     enTitle: 'Dawn Paladin',
     accentColor: '#7eeeff',
     glowColor: 'rgba(126,238,255,0.58)',
-    unlockSummary: '圣光装或攻防 ≥ 460',
-    requiredPower: 460,
-    requiredGearTier: 4,
+    unlockSummary: '熔岩/圣光装或攻防 ≥ 620',
+    requiredPower: 620,
+    requiredGearTier: 5,
     flatBonusDmg: 8,
     physDmgReduce: 5,
-    postKillHeal: 80,
+    postKillHeal: 25,
     slashName: '圣光十字审判',
     auraName: '圣光羽翼与圣尘',
   },
@@ -484,12 +771,12 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     enTitle: 'Ember Sovereign',
     accentColor: '#ff962e',
     glowColor: 'rgba(255,150,46,0.68)',
-    unlockSummary: '终焉装或攻防 ≥ 760',
-    requiredPower: 760,
-    requiredGearTier: 5,
+    unlockSummary: '终焉装或攻防 ≥ 1050',
+    requiredPower: 1050,
+    requiredGearTier: 7,
     flatBonusDmg: 25,
     physDmgReduce: 10,
-    postKillHeal: 150,
+    postKillHeal: 50,
     slashName: '终焉裂空双焰斩',
     auraName: '双环炽焰法阵与火星拖尾',
   },
@@ -502,53 +789,76 @@ export function getHeroRankDef(rank: HeroRank): HeroRankDef {
   return HERO_RANKS[rank] ?? HERO_RANKS[0];
 }
 
+/**
+ * Maps 7-tier equipment items to numeric tier 0..7.
+ */
 export function getEquipTier(itemId: ItemId | null | undefined): number {
   switch (itemId) {
     case 'sword_iron':
     case 'shield_iron':
       return 1;
+    case 'sword_steel':
+    case 'shield_steel':
+      return 2;
     case 'sword_silver':
     case 'shield_silver':
-      return 2;
-    case 'sword_knight':
-    case 'shield_knight':
       return 3;
+    case 'sword_frost':
+    case 'shield_frost':
+      return 4;
+    case 'sword_molten':
+    case 'shield_molten':
+      return 5;
     case 'sword_holy':
     case 'shield_holy':
-      return 4;
+      return 6;
     case 'sword_ember':
     case 'shield_ember':
-      return 5;
+      return 7;
     default:
       return 0;
   }
 }
 
 /**
- * Computes Hero Rank (0..5) = clamp(max(gearTier, powerRank), 0, 5).
+ * Maps 7-tier gear (0..7) to 6-stage Hero Rank (0..5):
+ * T0 -> R0, T1 -> R1, T2-T3 -> R2, T4 -> R3, T5-T6 -> R4, T7 -> R5.
+ */
+export function mapEquipTierToRank(tier: number): HeroRank {
+  if (tier >= 7) return 5;
+  if (tier >= 5) return 4;
+  if (tier >= 4) return 3;
+  if (tier >= 2) return 2;
+  if (tier >= 1) return 1;
+  return 0;
+}
+
+/**
+ * Computes Hero Rank (0..5) = clamp(max(mapEquipTierToRank(gearTier), powerRank), 0, 5).
  */
 export function computeHeroRank(player: HeroProgressionStats): HeroRank {
   const gearTier = Math.max(
     getEquipTier(player.sword),
     getEquipTier(player.shield),
   );
+  const gearRank = mapEquipTierToRank(gearTier);
   const power = player.atk + player.def;
-  let powerRank = 0;
+  let powerRank: HeroRank = 0;
   for (let i = HERO_RANKS.length - 1; i >= 0; i--) {
     if (power >= HERO_RANKS[i].requiredPower) {
       powerRank = HERO_RANKS[i].rank;
       break;
     }
   }
-  const rank = Math.max(0, Math.min(5, Math.max(gearTier, powerRank)));
+  const rank = Math.max(0, Math.min(5, Math.max(gearRank, powerRank)));
   return rank as HeroRank;
 }
 
 /**
- * Explicit Hero Level scaling smoothly from Lv.1 to Lv.40+ across 21 floors.
+ * Explicit Hero Level scaling smoothly across 50 floors: 1 + floor(max(0, atk + def - 20) / 30).
  */
 export function computeHeroLevel(player: Pick<PlayerStats, 'atk' | 'def'>): number {
-  return 1 + Math.floor(Math.max(0, player.atk + player.def - 20) / 24);
+  return 1 + Math.floor(Math.max(0, player.atk + player.def - 20) / 30);
 }
 
 /**
@@ -593,15 +903,19 @@ export interface DefThreshold {
 
 export interface CombatPreview {
   canWin: boolean;
-  /** Total HP lost during combat (Infinity if cannot break defense). Survival requires player.hp > damage. */
+  /** Total HP lost during combat (vampireDrain + turnDamage + thornsDamage; Infinity if cannot break defense) */
   damage: number;
   /** Number of player attacks to defeat the monster (Infinity if cannot break defense) */
   rounds: number;
   playerDmgPerHit: number;
   monsterDmgPerHit: number;
-  /** Total number of hits the monster lands (accounting for first_strike and double_hit) */
+  /** Total number of hits the monster lands (accounting for first_strike, double_hit, triple_hit) */
   monsterHits: number;
   vampireDrain: number;
+  /** Total recoil HP lost from monster 'thorns' across all hero strikes */
+  thornsDamage: number;
+  /** True if monster ignores 50% of hero DEF via 'armor_pierce' (non-magic) */
+  isArmorPierce: boolean;
   cannotBreakDef: boolean;
   /** Extra ATK needed to deal >= 1 damage when cannotBreakDef is true */
   needAtkToBreak: number;
@@ -610,6 +924,8 @@ export interface CombatPreview {
   severity: CombatSeverity;
   nextAtkThreshold: AtkThreshold | null;
   nextDefThreshold: DefThreshold | null;
+  /** Active DifficultyMode used for this calculation */
+  difficulty: DifficultyMode;
   /** Active Hero Class used for this combat calculation */
   heroClass: HeroClassId;
   /** Active Hero Rank (0..5) used for this combat calculation */
@@ -628,7 +944,7 @@ export interface CombatPreview {
   magicMitigated: number;
   /** HP leeched on victory from monster max HP via class killLeechRate (0 if !canWin) */
   killLeechHeal: number;
-  /** Total post-victory HP recovery = round(rankDef.postKillHeal * postKillHealMult) + killLeechHeal (0 if !canWin) */
+  /** Total post-victory HP recovery = round(rankHeal * postKillHealMult) + killLeechHeal (0 if !canWin) */
   postKillHeal: number;
   /** Net HP change cost (damage - postKillHeal; may be negative if postKillHeal > damage; Infinity if cannotBreakDef) */
   netDamage: number;
@@ -645,9 +961,11 @@ export interface BossBattleStep {
   actor: 'hero' | 'boss';
   /** Action kind for animation & floating label selection */
   kind: BossBattleStepKind;
-  /** Exact HP damage dealt in this step */
+  /** Exact HP damage dealt by the actor in this step */
   damage: number;
-  /** Hero HP immediately after this step resolves */
+  /** Exact thorns recoil damage suffered by Hero on this hero_strike (if monster has 'thorns') */
+  thornsRecoil?: number;
+  /** Hero HP immediately after this step (including any thornsRecoil) resolves */
   heroHpAfter: number;
   /** Boss HP immediately after this step resolves (clamped >= 0) */
   bossHpAfter: number;
@@ -659,10 +977,14 @@ export interface BossBattleStep {
   isFirstStrike?: boolean;
   /** True when Boss lands a 2x double_hit counter */
   isDoubleHit?: boolean;
-  /** Number of sub-strikes bundled in this step (2 for double_hit boss strike, 1 otherwise) */
+  /** True when Boss lands a 3x triple_hit counter */
+  isTripleHit?: boolean;
+  /** Number of sub-strikes bundled in this step (3 for triple_hit, 2 for double_hit, 1 otherwise) */
   hitCount?: number;
   /** True when Boss attack is magic */
   isMagic?: boolean;
+  /** True when Boss attack pierces 50% DEF via armor_pierce */
+  isArmorPierce?: boolean;
   /** Magic damage mitigated per sub-hit by Hero Class */
   magicMitigated?: number;
   /** True on the killing blow that brings Boss HP to 0 */
@@ -672,12 +994,14 @@ export interface BossBattleStep {
 export interface BossBattleTranscript {
   monsterId: MonsterId;
   monsterName: string;
+  difficulty: DifficultyMode;
   heroClass: HeroClassId;
   heroRank: HeroRank;
   canWin: boolean;
   initialHeroHp: number;
   initialBossHp: number;
   vampireDrain: number;
+  thornsDamage: number;
   rounds: number;
   totalDamage: number;
   finalHeroHpBeforeHeal: number;
@@ -689,6 +1013,43 @@ export interface BossBattleTranscript {
   hasFirstHitBurst: boolean;
   magicMitigated: number;
   steps: BossBattleStep[];
+}
+
+export interface CellHazardSource {
+  type: 'terrain_frost' | 'terrain_lava' | 'aura_drain';
+  damage: number;
+  label: string;
+  monsterId?: MonsterId;
+  pos?: GridPos;
+}
+
+export interface CellStepHazard {
+  terrainDmg: number;
+  auraDmg: number;
+  totalDmg: number;
+  sources: CellHazardSource[];
+}
+
+export interface WarpTargetPreview {
+  from: GridPos;
+  to: GridPos;
+  valid: boolean;
+  reason?: string;
+  hazard: CellStepHazard;
+}
+
+export interface FloorSummary {
+  floor: number;
+  title: string;
+  theme: ActTheme;
+  visited: boolean;
+  monstersLeft: number;
+  bossLeft: boolean;
+  gemsLeft: number;
+  keysLeft: number;
+  potionsLeft: number;
+  relicsLeft: number;
+  secretsLeft: number;
 }
 
 export interface FloorMonsterEntry {
@@ -796,6 +1157,9 @@ export interface EndingResult {
   secretsFound: number;
   totalSecrets: number;
   heroClass?: HeroClassId;
+  difficulty?: DifficultyMode;
+  bombsUsed?: number;
+  warpsUsed?: number;
 }
 
 export type SfxType =
@@ -825,7 +1189,11 @@ export type SfxType =
   | 'ending'
   | 'rank_up'
   | 'level_up'
-  | 'cross_strike';
+  | 'cross_strike'
+  | 'bomb'
+  | 'warp'
+  | 'plate'
+  | 'terrain_hurt';
 
 export interface FloatingTextSpec {
   x: number;
@@ -866,6 +1234,10 @@ export interface VisualFeedback {
   killLeechHeal?: number;
   damageDealt?: number;
   specialFx?: SpecialVisualFx;
+  /** v4 Puzzle & Relic VFX payloads for CanvasRenderer */
+  bombExplosion?: GridPos;
+  warpEffect?: { from: GridPos; to: GridPos };
+  plateTriggered?: { platePos: GridPos; gatePositions: GridPos[] };
 }
 
 export type GameEvent =
@@ -900,6 +1272,19 @@ export type GameEvent =
   | { type: 'secret_revealed'; pos: GridPos; secretsFound: number; totalSecrets: number }
   | { type: 'wall_broken'; pos: GridPos; tile: BaseTileType }
   | {
+      type: 'plate_triggered';
+      pos: GridPos;
+      plateId: string;
+      openedGates: GridPos[];
+    }
+  | {
+      type: 'hazard_damage';
+      pos: GridPos;
+      terrainDmg: number;
+      auraDmg: number;
+      totalDmg: number;
+    }
+  | {
       type: 'floor_change';
       fromFloor: number;
       toFloor: number;
@@ -918,10 +1303,13 @@ export type GameEvent =
     }
   | {
       type: 'item_used';
-      itemId: 'holy_water' | 'pickaxe';
+      itemId: 'holy_water' | 'pickaxe' | 'bomb' | 'warp_feather';
       message: string;
       healAmount?: number;
       pos?: GridPos;
+      targetMonsterId?: MonsterId;
+      from?: GridPos;
+      to?: GridPos;
     }
   | {
       type: 'rank_up';
@@ -953,6 +1341,7 @@ export interface SaveSlotMeta {
   gold: number;
   steps: number;
   heroClass?: HeroClassId;
+  difficulty?: DifficultyMode;
 }
 
 export interface SaveData {
@@ -962,13 +1351,15 @@ export interface SaveData {
 }
 
 export interface GameState {
-  floor: number; // 1..21
-  maxFloorReached: number; // 1..21
+  floor: number; // 1..50
+  maxFloorReached: number; // 1..50
   visitedFloors: number[];
   playerPos: GridPos;
   playerFacing: Direction;
   player: PlayerStats;
-  /** Mutable runtime floor grids keyed by floor number 1..21 */
+  /** Active difficulty mode ('classic' default or 'casual') */
+  difficulty: DifficultyMode;
+  /** Mutable runtime floor grids keyed by floor number 1..50 */
   floors: Record<number, FloorData>;
   /** Story, boss, and one-time event flags */
   storyFlags: Record<string, boolean>;
@@ -982,6 +1373,10 @@ export interface GameState {
   totalSecrets: number;
   /** Total player actions/steps taken */
   steps: number;
+  /** Total Shadow Bombs detonated in this run */
+  bombsUsed?: number;
+  /** Total Symmetric Warp Feathers used in this run */
+  warpsUsed?: number;
   /** Highest Hero Rank reached so far (for milestone tracking & Undo rollback) */
   highestRankReached?: HeroRank;
   /** Highest Hero Level reached so far (for milestone tracking & Undo rollback) */
@@ -994,7 +1389,7 @@ export interface GameState {
   activeShopId: string | null;
   /** Latest status feedback text */
   lastMessage: string;
-  /** Populated once the player finishes 21F and triggers an ending */
+  /** Populated once the player finishes 50F and triggers an ending */
   ending: EndingResult | null;
 }
 

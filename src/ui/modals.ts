@@ -1,27 +1,32 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Modal, Title 3-Class Selector & Boss Cinema Manager
- * Handles Title Screen (with 3-Class Selection Deck), Monster Book (with class perks),
- * Floor Teleporter, Gold Altar / EXP Elder Shops (with effective discount/penalty sync),
- * Story Dialogue & Choices, Save / Load Manager, Dual-Ending Victory Screen,
- * and 3-Phase Dramatic Boss Entrance & Turn-by-Turn Clash Cinema.
+ * 《微光魔塔》(Tower of Ember) — Modal, Title Dual-Difficulty + 3-Class Selector,
+ * 50F 5-Act Intel Teleporter, CC Portrait Dialogues/Endings & 5-Boss Cinema Manager (v4)
  */
 
+import { CC_PORTRAIT_DATA_URL } from '../assets/ccPortrait';
 import {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
-  HERO_CLASSES,
   HERO_CLASS_LIST,
   TOTAL_FLOORS,
   computeHeroLevel,
   computeHeroRank,
+  getDifficultyDef,
+  getEffectiveClassNumbers,
+  getEffectiveMonster,
+  getEffectiveRankPostKillHeal,
   getHeroClassDef,
   getHeroRankDef,
+  type ActTheme,
   type BossBattleStep,
   type BossBattleTranscript,
   type DialogueNode,
+  type DifficultyMode,
   type Direction,
   type EffectiveShopOption,
   type EndingResult,
   type FloorMonsterEntry,
+  type FloorSummary,
   type GameState,
   type HeroClassId,
   type HeroRank,
@@ -58,6 +63,7 @@ export interface BossCinemaRequest {
   heroClass: HeroClassId;
   heroRank: HeroRank;
   heroLevel: number;
+  difficulty: DifficultyMode;
   transcript: BossBattleTranscript;
   onComplete: () => void;
 }
@@ -65,12 +71,13 @@ export interface BossCinemaRequest {
 export interface ModalCallbacks {
   getState: () => GameState;
   getFloorMonsters: () => FloorMonsterEntry[];
+  getFloorSummary: (floorNum: number) => FloorSummary | null;
   getDialogue: (id: string) => DialogueNode | undefined;
   getShop: (id: string) => ShopDefinition | undefined;
   getEffectiveShopOption: (shopId: string, optionId: string) => EffectiveShopOption | null;
   getItems: () => Record<ItemId, ItemDef>;
   getSaveSlots: () => Record<SaveSlotId, SaveSlotMeta | null>;
-  onStartNewGame: (heroClass: HeroClassId) => void;
+  onStartNewGame: (heroClass: HeroClassId, difficulty: DifficultyMode) => void;
   onContinueGame: (slotId: SaveSlotId) => void;
   onTeleport: (floor: number) => void;
   onShopBuy: (shopId: string, optionId: string) => { ok: boolean; message?: string };
@@ -113,21 +120,43 @@ export interface ModalCallbacks {
 const TRAIT_LABELS: Record<MonsterTrait, string> = {
   first_strike: '先攻',
   double_hit: '连击',
+  triple_hit: '三连击',
   magic: '魔攻',
   vampire: '吸血',
+  thorns: '反伤',
+  armor_pierce: '破甲',
+  aura_drain: '领域',
 };
 
 const TAG_LABELS: Record<MonsterTag, string> = {
   undead: '亡灵',
   demon: '恶魔',
-  boss: '首领',
+  boss: '大首领',
+  miniboss: '精英首领',
 };
+
+const TELEPORTER_ACTS: ReadonlyArray<{
+  index: number;
+  shortName: string;
+  rangeLabel: string;
+  fullName: string;
+  theme: ActTheme;
+  from: number;
+  to: number;
+}> = [
+  { index: 0, shortName: '一幕', rangeLabel: '1-10F', fullName: '第一幕 · 青苔石窟 (1F – 10F)', theme: 'act1', from: 1, to: 10 },
+  { index: 1, shortName: '二幕', rangeLabel: '11-20F', fullName: '第二幕 · 翡翠古墓 (11F – 20F)', theme: 'act2', from: 11, to: 20 },
+  { index: 2, shortName: '三幕', rangeLabel: '21-30F', fullName: '第三幕 · 寒霜冰宫 (21F – 30F)', theme: 'act3', from: 21, to: 30 },
+  { index: 3, shortName: '四幕', rangeLabel: '31-40F', fullName: '第四幕 · 熔岩炼狱 (31F – 40F)', theme: 'act4', from: 31, to: 40 },
+  { index: 4, shortName: '五幕', rangeLabel: '41-50F', fullName: '第五幕 · 星渊圣殿 (41F – 50F)', theme: 'act5', from: 41, to: 50 },
+];
 
 const BOSS_BATTLE_CRIES: Partial<Record<MonsterId, string>> = {
   boss_skeleton_captain: '「踏入石窟深处者，先接我这双刃白骨斩！」',
   boss_blood_lord: '「区区凡躯也敢窥探血月？你的生机归我了！」',
-  boss_false_demon_king: '「……退下吧，勇者！你根本不知道拔剑会唤醒什么！」',
-  boss_primordial_shadow: '「千年封印已碎——吞噬微光的永夜，就此降临！」',
+  boss_frost_dragon_knight: '「极北霜锋在此封疆——凡人，化作冰雕吧！」',
+  boss_false_demon_king: '「……停手吧，勇者！你根本不知道带走 CC 会唤醒塔顶的什么！」',
+  boss_primordial_shadow: '「千年封印已碎——连同 CC 与微光一起，沉入永夜吧！」',
 };
 
 interface BossArenaPalette {
@@ -150,6 +179,12 @@ const BOSS_ARENA_PALETTES: Partial<Record<MonsterId, BossArenaPalette>> = {
     shatter: ['#ef4444', '#fca5a5', '#991b1b', '#f8fafc'],
     bolt: '#f87171',
   },
+  boss_frost_dragon_knight: {
+    auraInner: 'rgba(56, 189, 248, 0.46)',
+    auraOuter: 'rgba(30, 58, 138, 0.2)',
+    shatter: ['#7dd3fc', '#e0f2fe', '#38bdf8', '#93c5fd'],
+    bolt: '#38bdf8',
+  },
   boss_false_demon_king: {
     auraInner: 'rgba(249, 115, 22, 0.42)',
     auraOuter: 'rgba(220, 38, 38, 0.16)',
@@ -157,7 +192,7 @@ const BOSS_ARENA_PALETTES: Partial<Record<MonsterId, BossArenaPalette>> = {
     bolt: '#fb923c',
   },
   boss_primordial_shadow: {
-    auraInner: 'rgba(168, 85, 247, 0.42)',
+    auraInner: 'rgba(168, 85, 247, 0.44)',
     auraOuter: 'rgba(244, 63, 94, 0.18)',
     shatter: ['#c084fc', '#818cf8', '#f43f5e', '#f8fafc'],
     bolt: '#c084fc',
@@ -200,6 +235,7 @@ interface CinemaSlashFx {
   angle: number;
   isMagic?: boolean;
   isDouble?: boolean;
+  isTriple?: boolean;
   isCross?: boolean;
   isBurst?: boolean;
 }
@@ -242,6 +278,12 @@ export function computeShopOptionCost(
     return base + step * count;
   }
   return option.cost ?? 0;
+}
+
+function formatDiscountLabel(discount: number): string {
+  const pct = Math.round(discount * 100);
+  if (pct % 10 === 0) return `${pct / 10}折`;
+  return `${pct}折`;
 }
 
 function formatEffectiveOptionGain(
@@ -290,6 +332,14 @@ function buildClassPill(heroClass?: HeroClassId): HTMLSpanElement {
   return pill;
 }
 
+function buildDifficultyPill(difficulty?: DifficultyMode): HTMLSpanElement {
+  const diff = difficulty ?? DEFAULT_DIFFICULTY;
+  const def = getDifficultyDef(diff);
+  const pill = el('span', 'difficulty-pill', diff === 'classic' ? `⚔ ${def.name}` : `🕯 ${def.name}`);
+  pill.dataset.difficulty = diff;
+  return pill;
+}
+
 function formatStarterKeys(keys: { yellow: number; blue: number; red: number }): string {
   const parts: string[] = [];
   if (keys.yellow > 0) parts.push(`黄${keys.yellow}`);
@@ -304,6 +354,8 @@ export class ModalManager {
 
   private activeModal: ActiveModalType = null;
   private selectedClass: HeroClassId = DEFAULT_HERO_CLASS;
+  private selectedDifficulty: DifficultyMode = DEFAULT_DIFFICULTY;
+  private activeTeleporterAct = 0;
   private activeDialogueId: string | null = null;
   private dialogueLineIndex = 0;
   private activeShopId: string | null = null;
@@ -319,6 +371,7 @@ export class ModalManager {
 
   // Title DOM elements
   private readonly titleOverlay = document.getElementById('title-overlay');
+  private readonly diffSelector = document.getElementById('difficulty-selector');
   private readonly classDeck = document.getElementById('class-selector-deck');
   private readonly titleStartLabel = document.getElementById('title-start-label');
   private readonly btnStartNew = document.getElementById('btn-start-new') as HTMLButtonElement | null;
@@ -352,17 +405,29 @@ export class ModalManager {
   constructor(sprites: SpriteUrlProvider, callbacks: ModalCallbacks) {
     this.sprites = sprites;
     this.cb = callbacks;
-    this.hydrateClassSelector();
+    this.hydrateTitleSelectors();
     this.bindStaticEvents();
   }
 
-  private hydrateClassSelector(): void {
-    for (const cls of HERO_CLASS_LIST) {
+  private hydrateTitleSelectors(): void {
+    const diffDef = getDifficultyDef(this.selectedDifficulty);
+    const extraKeys = diffDef.extraStartKeys;
+
+    // Sync difficulty toggle buttons
+    const diffBtns = this.diffSelector?.querySelectorAll<HTMLButtonElement>('[data-select-difficulty]');
+    diffBtns?.forEach((btn) => {
+      const isSel = btn.dataset.selectDifficulty === this.selectedDifficulty;
+      btn.classList.toggle('selected', isSel);
+      btn.setAttribute('aria-checked', isSel ? 'true' : 'false');
+    });
+
+    // Hydrate all 3 class cards with difficulty-effective numbers & starter keys
+    for (const baseCls of HERO_CLASS_LIST) {
+      const cls = getEffectiveClassNumbers(baseCls.id, this.selectedDifficulty);
       const spriteImg = document.getElementById(
         `title-class-sprite-${cls.id}`
       ) as HTMLImageElement | null;
       if (spriteImg) {
-        // Render Rank 3 hero so each class's signature palette & armor silhouette shine immediately
         spriteImg.src = this.sprites.hero('down', 3, cls.id);
       }
 
@@ -381,6 +446,11 @@ export class ModalManager {
       const statsEl = card.querySelector('.class-card-stats');
       if (statsEl) {
         const s = cls.startingStats;
+        const effKeys = {
+          yellow: s.keys.yellow + extraKeys.yellow,
+          blue: s.keys.blue + extraKeys.blue,
+          red: s.keys.red + extraKeys.red,
+        };
         statsEl.innerHTML = '';
         const hpSpan = el('span');
         hpSpan.appendChild(document.createTextNode('血 '));
@@ -391,7 +461,7 @@ export class ModalManager {
         const defSpan = el('span');
         defSpan.appendChild(document.createTextNode('防 '));
         defSpan.appendChild(el('b', '', String(s.def)));
-        const keySpan = el('span', 'class-keys', formatStarterKeys(s.keys));
+        const keySpan = el('span', 'class-keys', formatStarterKeys(effKeys));
         statsEl.append(hpSpan, atkSpan, defSpan, keySpan);
       }
 
@@ -414,8 +484,18 @@ export class ModalManager {
     return this.selectedClass;
   }
 
+  public getSelectedDifficulty(): DifficultyMode {
+    return this.selectedDifficulty;
+  }
+
   public selectClass(heroClass: HeroClassId): void {
     this.applySelectedClass(heroClass, true);
+  }
+
+  public selectDifficulty(difficulty: DifficultyMode): void {
+    this.selectedDifficulty = difficulty;
+    this.hydrateTitleSelectors();
+    this.cb.onPlaySelect();
   }
 
   public cycleSelectedClass(delta: -1 | 1): void {
@@ -428,6 +508,7 @@ export class ModalManager {
   private applySelectedClass(heroClass: HeroClassId, playSound: boolean): void {
     this.selectedClass = heroClass;
     const cls = getHeroClassDef(heroClass);
+    const diffDef = getDifficultyDef(this.selectedDifficulty);
 
     const cards = this.classDeck?.querySelectorAll<HTMLButtonElement>('[data-select-class]');
     cards?.forEach((card) => {
@@ -437,7 +518,7 @@ export class ModalManager {
     });
 
     if (this.titleStartLabel) {
-      this.titleStartLabel.textContent = `以【${cls.name}】开始闯塔`;
+      this.titleStartLabel.textContent = `以【${cls.name} · ${diffDef.name}】开始闯塔`;
     }
     if (playSound) {
       this.cb.onPlaySelect();
@@ -445,6 +526,17 @@ export class ModalManager {
   }
 
   private bindStaticEvents(): void {
+    const diffBtns = this.diffSelector?.querySelectorAll<HTMLButtonElement>('[data-select-difficulty]');
+    diffBtns?.forEach((btn) => {
+      const diff = btn.dataset.selectDifficulty as DifficultyMode | undefined;
+      if (!diff) return;
+      btn.addEventListener('click', () => {
+        if (this.selectedDifficulty !== diff) {
+          this.selectDifficulty(diff);
+        }
+      });
+    });
+
     const cards = this.classDeck?.querySelectorAll<HTMLButtonElement>('[data-select-class]');
     cards?.forEach((card) => {
       const clsId = card.dataset.selectClass as HeroClassId | undefined;
@@ -457,7 +549,7 @@ export class ModalManager {
     this.btnStartNew?.addEventListener('click', () => {
       this.cb.onPlaySelect();
       this.hideTitle();
-      this.cb.onStartNewGame(this.selectedClass);
+      this.cb.onStartNewGame(this.selectedClass, this.selectedDifficulty);
     });
 
     this.btnStartContinue?.addEventListener('click', () => {
@@ -506,7 +598,7 @@ export class ModalManager {
 
   public showTitle(): void {
     this.closeInternal();
-    this.hydrateClassSelector();
+    this.hydrateTitleSelectors();
     this.refreshTitleContinueButton();
     this.titleOverlay?.classList.remove('hidden');
     if (this.latestContinueSlot && this.btnStartContinue) {
@@ -538,8 +630,9 @@ export class ModalManager {
           ? '自动存档'
           : `存档槽 ${newest.slotId.replace('slot_', '')}`;
       const clsName = getHeroClassDef(newest.heroClass).name;
+      const diffName = getDifficultyDef(newest.difficulty).name;
       this.titleContinueMeta.textContent =
-        `${tag} · ${clsName} · ${newest.floor}F ${newest.floorTitle} · HP ${newest.hp} · 攻${newest.atk}/防${newest.def}`;
+        `${tag} · ${diffName} · ${clsName} · ${newest.floor}F ${newest.floorTitle} · HP ${newest.hp} · 攻${newest.atk}/防${newest.def}`;
     } else {
       this.latestContinueSlot = null;
       this.btnStartContinue.classList.add('hidden');
@@ -553,8 +646,6 @@ export class ModalManager {
     }
     if (this.activeModal === null) return;
 
-    // Dialogue cannot be skipped blindly if it has mandatory story choices (e.g. 21F ending),
-    // but closing a plain dialogue finishes it cleanly.
     if (this.activeModal === 'dialogue') {
       const node = this.activeDialogueId ? this.cb.getDialogue(this.activeDialogueId) : undefined;
       if (node && (!node.choices || node.choices.length === 0)) {
@@ -629,10 +720,11 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 1. Monster Book Modal (Key M) — Class + Rank Perks Synced
+  // 1. Monster Book Modal (Key M) — All 8 Traits & Difficulty/Class Perks
   // =========================================================================
   public openMonsterBook(): void {
     const state = this.cb.getState();
+    const difficulty: DifficultyMode = state.difficulty ?? DEFAULT_DIFFICULTY;
     const floorData = state.floors[state.floor];
     const entries = [...this.cb.getFloorMonsters()].sort((a, b) => {
       if (a.preview.canWin !== b.preview.canWin) {
@@ -654,7 +746,7 @@ export class ModalManager {
     if (!this.bodyEl || !this.footerEl) return;
 
     const heroClass: HeroClassId = state.player.heroClass ?? DEFAULT_HERO_CLASS;
-    const cls = getHeroClassDef(heroClass);
+    const cls = getEffectiveClassNumbers(heroClass, difficulty);
     const heroRank = computeHeroRank(state.player);
     const rankDef = getHeroRankDef(heroRank);
     const heroLevel = computeHeroLevel(state.player);
@@ -669,6 +761,7 @@ export class ModalManager {
     const heroSummary = el('div', 'mb-hero-summary');
     const line1 = el('div', 'mb-hero-line1');
     line1.appendChild(el('span', 'hero-level-pill tabular', `Lv.${heroLevel}`));
+    line1.appendChild(buildDifficultyPill(difficulty));
     line1.appendChild(buildClassPill(heroClass));
     const rankSpan = el('span', 'mb-hero-rank-name', rankDef.title);
     rankSpan.style.color = rankDef.accentColor;
@@ -682,7 +775,7 @@ export class ModalManager {
     );
     heroSummary.appendChild(line1);
 
-    // Active Class + Rank Perks Strip
+    // Active Difficulty-Scaled Class + Rank Perks Strip
     const perksLine = el('div', 'mb-hero-perks');
     if (cls.extraPhysReduce > 0) {
       perksLine.appendChild(el('span', 'perk-chip perk-def', `圣盾减伤 -${cls.extraPhysReduce}`));
@@ -702,7 +795,7 @@ export class ModalManager {
     }
     if (cls.goldShopDiscount < 1) {
       perksLine.appendChild(
-        el('span', 'perk-chip', `金币商店 ${Math.round(cls.goldShopDiscount * 100)}折`)
+        el('span', 'perk-chip', `金币商店 ${formatDiscountLabel(cls.goldShopDiscount)}`)
       );
     }
     if (rankDef.flatBonusDmg > 0) {
@@ -711,7 +804,8 @@ export class ModalManager {
     if (rankDef.physDmgReduce > 0) {
       perksLine.appendChild(el('span', 'perk-chip perk-def', `境界减伤 -${rankDef.physDmgReduce}`));
     }
-    const effectiveRankHeal = Math.round(rankDef.postKillHeal * cls.postKillHealMult);
+    const baseRankHeal = getEffectiveRankPostKillHeal(heroRank, difficulty);
+    const effectiveRankHeal = Math.round(baseRankHeal * cls.postKillHealMult);
     if (effectiveRankHeal > 0) {
       perksLine.appendChild(el('span', 'perk-chip perk-heal', `战后回血 +${effectiveRankHeal}`));
     }
@@ -730,7 +824,7 @@ export class ModalManager {
     } else {
       const list = el('div', 'mb-list');
       for (const entry of entries) {
-        list.appendChild(this.renderMonsterRow(entry));
+        list.appendChild(this.renderMonsterRow(entry, difficulty));
       }
       this.bodyEl.appendChild(list);
     }
@@ -742,9 +836,11 @@ export class ModalManager {
     this.footerEl.appendChild(closeBtn);
   }
 
-  private renderMonsterRow(entry: FloorMonsterEntry): HTMLElement {
+  private renderMonsterRow(entry: FloorMonsterEntry, difficulty: DifficultyMode): HTMLElement {
     const { monster, count, preview } = entry;
-    const isBoss = monster.tags.includes('boss');
+    const effMonster = getEffectiveMonster(monster, difficulty);
+    const cls = getEffectiveClassNumbers(preview.heroClass, difficulty);
+    const isBoss = monster.tags.includes('boss') || monster.tags.includes('miniboss');
 
     const row = el('article', `mb-row${isBoss ? ' is-boss' : ''}`);
     row.dataset.monsterId = monster.id;
@@ -758,7 +854,7 @@ export class ModalManager {
     spriteBox.appendChild(img);
     top.appendChild(spriteBox);
 
-    // Name, traits, tags, and active Class combat bonuses
+    // Name, all 8 traits, tags, and active Class combat bonuses
     const identity = el('div', 'mb-identity');
     const nameLine = el('div', 'mb-name-line');
     nameLine.appendChild(el('span', 'mb-name', monster.name));
@@ -766,7 +862,11 @@ export class ModalManager {
       nameLine.appendChild(el('span', 'mb-count tabular', `×${count}`));
     }
     for (const trait of monster.traits) {
-      nameLine.appendChild(el('span', `trait-badge trait-${trait}`, TRAIT_LABELS[trait]));
+      const label =
+        trait === 'aura_drain' && effMonster.auraDamage
+          ? `领域 -${effMonster.auraDamage}`
+          : TRAIT_LABELS[trait];
+      nameLine.appendChild(el('span', `trait-badge trait-${trait}`, label));
     }
     for (const tag of monster.tags) {
       nameLine.appendChild(el('span', `trait-badge trait-${tag}`, TAG_LABELS[tag]));
@@ -776,7 +876,11 @@ export class ModalManager {
     }
     if (preview.hasFirstHitBurst && !preview.cannotBreakDef) {
       nameLine.appendChild(
-        el('span', 'mb-class-tag tag-iaido tabular', `居合首击 1.6× (${preview.firstHitDamage})`)
+        el(
+          'span',
+          'mb-class-tag tag-iaido tabular',
+          `居合首击 ${cls.firstHitMult}× (${preview.firstHitDamage})`
+        )
       );
     }
     if (preview.magicMitigated > 0) {
@@ -788,11 +892,11 @@ export class ModalManager {
 
     const statsGrid = el('div', 'mb-stats-grid tabular');
     const pairs: Array<[string, number]> = [
-      ['生命', monster.hp],
-      ['攻击', monster.atk],
-      ['防御', monster.def],
-      ['金币', monster.gold],
-      ['经验', monster.exp],
+      ['生命', effMonster.hp],
+      ['攻击', effMonster.atk],
+      ['防御', effMonster.def],
+      ['金币', effMonster.gold],
+      ['经验', effMonster.exp],
     ];
     for (const [label, val] of pairs) {
       const span = el('span');
@@ -803,7 +907,7 @@ export class ModalManager {
     identity.appendChild(statsGrid);
     top.appendChild(identity);
 
-    // Live Damage Column (with class leech & post-kill heal badges)
+    // Live Damage Column (with thorns, vampire, leech & post-kill heal breakdowns)
     const dmgCol = el('div', 'mb-dmg-col');
     const dmgPill = el(
       'span',
@@ -812,6 +916,11 @@ export class ModalManager {
     );
     dmgCol.appendChild(dmgPill);
 
+    if (preview.thornsDamage > 0 && !preview.cannotBreakDef) {
+      dmgCol.appendChild(
+        el('span', 'mb-class-tag tag-thorns tabular', `反伤 -${preview.thornsDamage}`)
+      );
+    }
     if (preview.canWin && preview.killLeechHeal > 0) {
       dmgCol.appendChild(
         el('span', 'mb-class-tag tag-leech tabular', `斩杀吸血 +${preview.killLeechHeal}`)
@@ -824,11 +933,9 @@ export class ModalManager {
     }
 
     if (!preview.cannotBreakDef) {
-      const roundText =
-        preview.vampireDrain > 0
-          ? `${preview.rounds} 回合 · 吸血 ${preview.vampireDrain}`
-          : `${preview.rounds} 回合`;
-      dmgCol.appendChild(el('span', 'mb-rounds tabular', roundText));
+      const extraParts: string[] = [`${preview.rounds} 回合`];
+      if (preview.vampireDrain > 0) extraParts.push(`吸血 ${preview.vampireDrain}`);
+      dmgCol.appendChild(el('span', 'mb-rounds tabular', extraParts.join(' · ')));
     } else {
       dmgCol.appendChild(el('span', 'mb-rounds tabular', '需先提攻'));
     }
@@ -836,7 +943,7 @@ export class ModalManager {
 
     row.appendChild(top);
 
-    // Combat Threshold Analysis Strip (攻防临界提示)
+    // Combat Threshold Analysis Strip (8-Trait Aware)
     const thresholdBar = el('div', 'mb-thresholds');
     const tips: HTMLElement[] = [];
 
@@ -867,11 +974,22 @@ export class ModalManager {
       if (preview.nextDefThreshold) {
         const span = el('span', 'mb-threshold-def');
         const isMagic = monster.traits.includes('magic');
+        const defPhrase = isMagic
+          ? ' 可抵消魔攻，'
+          : preview.isArmorPierce
+            ? ' 可破甲减伤，'
+            : ' 可减伤，';
         span.appendChild(document.createTextNode('🛡 再 '));
         span.appendChild(el('strong', 'tabular', `+${preview.nextDefThreshold.needDef} 防`));
-        span.appendChild(document.createTextNode(isMagic ? ' 可抵消魔攻，' : ' 可减伤，'));
+        span.appendChild(document.createTextNode(defPhrase));
         span.appendChild(el('span', 'mb-threshold-save tabular', `省 ${preview.nextDefThreshold.savedHp} 血`));
         tips.push(span);
+      }
+
+      if (monster.traits.includes('aura_drain') && effMonster.auraDamage) {
+        tips.push(
+          el('span', 'mb-class-tag tag-aura', `⚠ 相邻移动触发领域扣血 -${effMonster.auraDamage}`)
+        );
       }
 
       if (tips.length === 0 && preview.damage === 0) {
@@ -890,76 +1008,139 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 2. Floor Teleporter Modal (Key F)
+  // 2. 50-Floor 5-Act Tabbed Intel Teleporter Modal (Key F)
   // =========================================================================
   public openTeleporter(): void {
     const state = this.cb.getState();
-    const visited = new Set(state.visitedFloors);
+    this.activeTeleporterAct = Math.max(
+      0,
+      Math.min(TELEPORTER_ACTS.length - 1, Math.floor((state.floor - 1) / 10))
+    );
+    this.renderTeleporter();
+  }
+
+  private renderTeleporter(): void {
+    const state = this.cb.getState();
+    const visitedSet = new Set(state.visitedFloors);
+    const activeAct = TELEPORTER_ACTS[this.activeTeleporterAct] ?? TELEPORTER_ACTS[0];
 
     this.openShell(
       'teleporter',
-      '楼层传送器',
+      '50 层楼层传送与余物情报',
       `已抵达最高 ${state.maxFloorReached}F / 共 ${TOTAL_FLOORS}F`,
-      'normal'
+      'wide'
     );
 
     if (!this.bodyEl || !this.footerEl) return;
 
-    const acts = [
-      { label: '第一幕 · 地牢石窟 (1F – 7F)', from: 1, to: 7 },
-      { label: '第二幕 · 诅咒回廊 (8F – 14F)', from: 8, to: 14 },
-      { label: '第三幕 · 黑曜圣殿 (15F – 21F)', from: 15, to: 21 },
-    ];
-
-    const actsWrap = el('div', 'tp-acts');
-    for (const act of acts) {
-      const group = el('div', 'tp-act-group');
-      group.appendChild(el('div', 'tp-act-label', act.label));
-      const grid = el('div', 'tp-grid');
-
-      for (let f = act.from; f <= act.to; f++) {
-        const isVisited = visited.has(f) || f <= state.maxFloorReached;
-        const isCurrent = f === state.floor;
-        const floorInfo = state.floors[f];
-
-        const btn = el(
-          'button',
-          `tp-cell${isCurrent ? ' current' : ''}${!isVisited ? ' locked' : ''}`
-        );
-        btn.id = `btn-tp-floor-${f}`;
-        btn.type = 'button';
-        btn.disabled = !isVisited;
-        btn.title = isVisited
-          ? `传送至 ${f}F · ${floorInfo?.title ?? ''}`
-          : `尚未抵达 ${f}F`;
-
-        btn.appendChild(el('span', 'tp-num tabular', `${f}F`));
-        btn.appendChild(
-          el(
-            'span',
-            'tp-sub',
-            isCurrent ? '当前' : isVisited ? (floorInfo?.title ?? '已探索') : '🔒'
-          )
-        );
-
-        btn.addEventListener('click', () => {
+    // 5-Act Tabs
+    const tabsWrap = el('div', 'tp-tabs');
+    for (const act of TELEPORTER_ACTS) {
+      const btn = el('button', `tp-tab-btn${act.index === activeAct.index ? ' active' : ''}`);
+      btn.id = `btn-tp-tab-${act.index + 1}`;
+      btn.type = 'button';
+      btn.appendChild(el('strong', '', act.shortName));
+      btn.appendChild(el('span', '', act.rangeLabel));
+      btn.addEventListener('click', () => {
+        if (this.activeTeleporterAct !== act.index) {
           this.cb.onPlaySelect();
-          if (!isCurrent) {
-            this.closeInternal();
-            this.cb.onTeleport(f);
-          } else {
-            this.closeInternal();
-          }
-        });
+          this.activeTeleporterAct = act.index;
+          this.renderTeleporter();
+        }
+      });
+      tabsWrap.appendChild(btn);
+    }
+    this.bodyEl.appendChild(tabsWrap);
 
-        grid.appendChild(btn);
+    // Act Banner
+    const actBanner = el('div', 'tp-act-banner');
+    actBanner.appendChild(el('span', '', activeAct.fullName));
+    actBanner.appendChild(el('span', 'tabular', `当前位于 ${state.floor}F`));
+    this.bodyEl.appendChild(actBanner);
+
+    // 10-Floor Intel Grid for selected Act
+    const grid = el('div', 'tp-intel-grid');
+    for (let f = activeAct.from; f <= activeAct.to; f++) {
+      const summary = this.cb.getFloorSummary(f);
+      const isVisited = summary?.visited || visitedSet.has(f) || f <= state.maxFloorReached;
+      const isCurrent = f === state.floor;
+      const floorTitle = summary?.title ?? state.floors[f]?.title ?? `第 ${f} 层`;
+
+      const card = el(
+        'button',
+        `tp-floor-card${isCurrent ? ' current' : ''}${!isVisited ? ' locked' : ''}`
+      );
+      card.id = `btn-tp-floor-${f}`;
+      card.type = 'button';
+      card.disabled = !isVisited;
+      card.title = isVisited ? `传送至 ${f}F · ${floorTitle}` : `尚未抵达 ${f}F`;
+
+      const head = el('div', 'tp-card-head');
+      head.appendChild(el('span', 'tp-card-floor tabular', `${f}F`));
+      head.appendChild(el('span', 'tp-card-title', isVisited ? floorTitle : '未探索区域'));
+
+      const totalLeft = summary
+        ? summary.monstersLeft +
+          summary.gemsLeft +
+          summary.keysLeft +
+          summary.potionsLeft +
+          summary.relicsLeft +
+          summary.secretsLeft
+        : 0;
+
+      if (isCurrent) {
+        head.appendChild(el('span', 'tp-card-tag is-current', '当前'));
+      } else if (!isVisited) {
+        head.appendChild(el('span', 'tp-card-tag', '🔒'));
+      } else if (summary && totalLeft === 0) {
+        head.appendChild(el('span', 'tp-card-tag is-clear', '✓ 清空'));
+      }
+      card.appendChild(head);
+
+      // Per-floor leftover intel chips
+      if (isVisited && summary) {
+        const chips = el('div', 'tp-intel-chips tabular');
+        if (summary.bossLeft) {
+          chips.appendChild(el('span', 'tp-intel-chip chip-boss', '👑 Boss'));
+        }
+        if (summary.monstersLeft > 0) {
+          chips.appendChild(el('span', 'tp-intel-chip chip-monster', `怪 ${summary.monstersLeft}`));
+        }
+        if (summary.relicsLeft > 0) {
+          chips.appendChild(el('span', 'tp-intel-chip chip-relic', `秘 ${summary.relicsLeft}`));
+        }
+        if (summary.gemsLeft > 0) {
+          chips.appendChild(el('span', 'tp-intel-chip chip-gem', `宝 ${summary.gemsLeft}`));
+        }
+        if (summary.keysLeft > 0) {
+          chips.appendChild(el('span', 'tp-intel-chip chip-key', `钥 ${summary.keysLeft}`));
+        }
+        if (summary.potionsLeft > 0) {
+          chips.appendChild(el('span', 'tp-intel-chip chip-potion', `药 ${summary.potionsLeft}`));
+        }
+        if (summary.secretsLeft > 0) {
+          chips.appendChild(el('span', 'tp-intel-chip chip-secret', `暗 ${summary.secretsLeft}`));
+        }
+        if (chips.childElementCount === 0) {
+          chips.appendChild(el('span', 'tp-intel-chip', '本层已搜刮完毕'));
+        }
+        card.appendChild(chips);
       }
 
-      group.appendChild(grid);
-      actsWrap.appendChild(group);
+      card.addEventListener('click', () => {
+        this.cb.onPlaySelect();
+        if (!isCurrent) {
+          this.closeInternal();
+          this.cb.onTeleport(f);
+        } else {
+          this.closeInternal();
+        }
+      });
+
+      grid.appendChild(card);
     }
 
-    this.bodyEl.appendChild(actsWrap);
+    this.bodyEl.appendChild(grid);
 
     const closeBtn = el('button', 'btn-stone', '取消 [Esc]');
     closeBtn.id = 'btn-tp-close';
@@ -969,7 +1150,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 3. Gold Altar / EXP Elder Shop Modal (Effective Class Discount & DEF Sync)
+  // 3. Gold Altar / EXP Elder Shop Modal (Effective Class & Difficulty Sync)
   // =========================================================================
   public openShop(shopId: string): void {
     const shop = this.cb.getShop(shopId);
@@ -990,7 +1171,8 @@ export class ModalManager {
   private renderShop(shop: ShopDefinition): void {
     const state = this.cb.getState();
     const items = this.cb.getItems();
-    const cls = getHeroClassDef(state.player.heroClass);
+    const difficulty: DifficultyMode = state.difficulty ?? DEFAULT_DIFFICULTY;
+    const cls = getEffectiveClassNumbers(state.player.heroClass, difficulty);
     const isGold = shop.currency === 'gold';
     const currentCurrency = isGold ? state.player.gold : state.player.exp;
     const currencyName = isGold ? '金币' : '经验';
@@ -1006,7 +1188,6 @@ export class ModalManager {
 
     if (!this.bodyEl || !this.footerEl) return;
 
-    // Header portrait & greeting
     const headCard = el('div', 'shop-header-card');
     const portrait = el('img', 'pixel-icon shop-portrait');
     portrait.src = this.sprites.npc(shop.npcId);
@@ -1015,12 +1196,11 @@ export class ModalManager {
     headCard.appendChild(el('div', 'shop-intro', shop.greeting));
     this.bodyEl.appendChild(headCard);
 
-    // Class-specific shop perk/penalty transparency banner
     if (isGold && cls.goldShopDiscount < 1) {
-      const pct = Math.round(cls.goldShopDiscount * 100);
+      const discText = formatDiscountLabel(cls.goldShopDiscount);
       const banner = el('div', 'shop-class-banner is-arcanist');
-      banner.appendChild(el('span', '', `🔮 ${cls.name}专属特权：全金币交易享 ${pct} 折优惠`));
-      banner.appendChild(el('span', 'shop-discount-pill', `${pct}折`));
+      banner.appendChild(el('span', '', `🔮 ${cls.name}专属特权：全金币交易享 ${discText}优惠`));
+      banner.appendChild(el('span', 'shop-discount-pill', discText));
       this.bodyEl.appendChild(banner);
     } else if (cls.shopDefPenalty > 0 && shop.options.some((o) => (o.def ?? 0) > 0)) {
       const banner = el('div', 'shop-class-banner is-berserker');
@@ -1030,7 +1210,6 @@ export class ModalManager {
       this.bodyEl.appendChild(banner);
     }
 
-    // Live currency & player stats strip
     const ledger = el('div', 'shop-ledger-strip');
     const curEl = el(
       'span',
@@ -1045,7 +1224,6 @@ export class ModalManager {
     ledger.appendChild(mini);
     this.bodyEl.appendChild(ledger);
 
-    // Options list
     const list = el('div', 'shop-options');
     for (const opt of shop.options) {
       if (opt.requiredFlag && !state.storyFlags[opt.requiredFlag]) {
@@ -1068,7 +1246,7 @@ export class ModalManager {
       const titleEl = el('div', 'shop-opt-title', titleLine);
       if (effective?.discounted && !soldOut) {
         titleEl.appendChild(
-          el('span', 'shop-discount-pill', `${Math.round(cls.goldShopDiscount * 100)}折`)
+          el('span', 'shop-discount-pill', formatDiscountLabel(cls.goldShopDiscount))
         );
       }
       info.appendChild(titleEl);
@@ -1120,7 +1298,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 4. Story Dialogue & Choices Modal
+  // 4. Story Dialogue & Choices Modal (with Ornate CC 16-bit Pixel Portrait!)
   // =========================================================================
   public openDialogue(dialogueId: string): void {
     const node = this.cb.getDialogue(dialogueId);
@@ -1145,7 +1323,6 @@ export class ModalManager {
       return;
     }
 
-    // If on final line and there are branching choices, wait for explicit choice click
     if (node.choices && node.choices.length > 0) {
       return;
     }
@@ -1164,6 +1341,7 @@ export class ModalManager {
     const isLastLine = idx >= lines.length - 1;
     const hasChoices = Boolean(isLastLine && node.choices && node.choices.length > 0);
     const npcSpriteId: NpcId = line.speakerNpcId ?? node.npcId ?? 'npc_fairy';
+    const isCC = npcSpriteId === 'npc_princess';
 
     this.openShell(
       'dialogue',
@@ -1178,9 +1356,9 @@ export class ModalManager {
     const container = el('div', 'dlg-container');
     const top = el('div', 'dlg-top');
 
-    const portraitBox = el('div', 'dlg-portrait-box');
-    const img = el('img', 'pixel-icon');
-    img.src = this.sprites.npc(npcSpriteId);
+    const portraitBox = el('div', `dlg-portrait-box${isCC ? ' is-cc-portrait' : ''}`);
+    const img = el('img', isCC ? '' : 'pixel-icon');
+    img.src = isCC ? CC_PORTRAIT_DATA_URL : this.sprites.npc(npcSpriteId);
     img.alt = line.speaker;
     portraitBox.appendChild(img);
     top.appendChild(portraitBox);
@@ -1234,7 +1412,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 5. Save / Load Manager Modal (Key L / Ctrl+S) — Shows Hero Class
+  // 5. Save / Load Manager Modal (Shows Difficulty + Hero Class + Floor)
   // =========================================================================
   public openSaveModal(): void {
     this.saveFeedback = '';
@@ -1244,12 +1422,14 @@ export class ModalManager {
 
   private renderSaveModal(): void {
     const slots = this.cb.getSaveSlots();
-    const currentClass = this.cb.getState().player.heroClass ?? this.selectedClass;
+    const state = this.cb.getState();
+    const currentClass = state.player.heroClass ?? this.selectedClass;
+    const currentDifficulty = state.difficulty ?? this.selectedDifficulty;
 
     this.openShell(
       'save',
       '存档与读档',
-      '进层自动备份 + 3 个手动存档槽',
+      '进层自动备份 + 3 个手动存档槽（v4 · 50F）',
       'normal'
     );
 
@@ -1274,6 +1454,7 @@ export class ModalManager {
         nameRow.appendChild(el('span', 'save-slot-badge', 'AUTO'));
       }
       if (meta) {
+        nameRow.appendChild(buildDifficultyPill(meta.difficulty));
         nameRow.appendChild(buildClassPill(meta.heroClass));
       }
       info.appendChild(nameRow);
@@ -1341,13 +1522,13 @@ export class ModalManager {
     fb.id = 'save-feedback';
     this.bodyEl.appendChild(fb);
 
-    // Footer: Return to Title (switch class) + Restart same class + Close
-    const titleBtn = el('button', 'btn-stone', '切换职业');
+    const titleBtn = el('button', 'btn-stone', '切换职业/难度');
     titleBtn.id = 'btn-save-title';
     titleBtn.type = 'button';
     titleBtn.addEventListener('click', () => {
       this.cb.onPlaySelect();
       this.selectedClass = currentClass;
+      this.selectedDifficulty = currentDifficulty;
       this.showTitle();
     });
     this.footerEl.appendChild(titleBtn);
@@ -1363,12 +1544,12 @@ export class ModalManager {
       this.cb.onPlaySelect();
       if (!this.confirmRestartPending) {
         this.confirmRestartPending = true;
-        this.saveFeedback = `再次点击「确认重新开始」将以【${getHeroClassDef(currentClass).name}】从 1F 重新开局`;
+        this.saveFeedback = `再次点击「确认重新开始」将以【${getHeroClassDef(currentClass).name} · ${getDifficultyDef(currentDifficulty).name}】从 1F 重新开局`;
         this.renderSaveModal();
         return;
       }
       this.closeInternal();
-      this.cb.onStartNewGame(currentClass);
+      this.cb.onStartNewGame(currentClass, currentDifficulty);
     });
     this.footerEl.appendChild(restartBtn);
 
@@ -1380,7 +1561,7 @@ export class ModalManager {
   }
 
   // =========================================================================
-  // 6. Dual-Ending Victory & Grading Modal (Displays Hero Class + Portrait)
+  // 6. 50F Dual-Ending Victory Screen — Prominent CC Pixel-Art Portrait!
   // =========================================================================
   public openEnding(result: EndingResult): void {
     const state = this.cb.getState();
@@ -1391,16 +1572,19 @@ export class ModalManager {
 
     const heroClass: HeroClassId =
       result.heroClass ?? state.player.heroClass ?? DEFAULT_HERO_CLASS;
+    const difficulty: DifficultyMode =
+      result.difficulty ?? state.difficulty ?? DEFAULT_DIFFICULTY;
     const cls = getHeroClassDef(heroClass);
+    const diffDef = getDifficultyDef(difficulty);
     const heroRank = computeHeroRank(state.player);
     const rankDef = getHeroRankDef(heroRank);
     const heroLevel = computeHeroLevel(state.player);
 
     this.openShell(
       'ending',
-      '微光魔塔 · 通关结算',
-      `${cls.name} · Lv.${heroLevel} ${rankDef.title}`,
-      'narrow',
+      '微光魔塔 50F · 通关结算',
+      `${diffDef.name} · ${cls.name} · Lv.${heroLevel} ${rankDef.title}`,
+      'normal',
       true
     );
 
@@ -1415,35 +1599,61 @@ export class ModalManager {
     gradeBadge.appendChild(el('span', 'ending-grade-label', 'RANK'));
     plaque.appendChild(gradeBadge);
 
-    // Hero Class & Ascension Showcase
-    const showcase = el('div', 'ending-hero-showcase');
+    // Prominent CC 16-bit Pixel Portrait Celebration Card + Hero Identity
+    const ccCard = el('div', 'ending-cc-celebration');
+    const ccFrame = el('div', 'ending-cc-portrait-frame');
+    const ccImg = el('img', 'ending-cc-portrait');
+    ccImg.src = CC_PORTRAIT_DATA_URL;
+    ccImg.alt = 'CC · 微光守护者';
+    ccFrame.appendChild(ccImg);
+    ccCard.appendChild(ccFrame);
+
+    const ccRight = el('div', 'ending-cc-right');
+    ccRight.appendChild(
+      el(
+        'div',
+        'ending-cc-caption',
+        result.endingId === 'dawn'
+          ? '✦ 与 CC 携手走出星渊，迎接微光破晓 ✦'
+          : '✦ 与 CC 共守星渊微光，封印永夜重临 ✦'
+      )
+    );
+
+    const heroMini = el('div', 'ending-hero-mini');
     const avatar = el('img', 'pixel-icon ending-hero-avatar');
     avatar.src = this.sprites.hero('down', heroRank, heroClass);
     avatar.alt = `${cls.name} ${rankDef.title}`;
     avatar.style.borderColor = cls.accentColor;
-    showcase.appendChild(avatar);
+    heroMini.appendChild(avatar);
 
     const heroInfo = el('div', 'ending-hero-info');
     const badgesRow = el('div', 'ending-hero-badges');
+    badgesRow.appendChild(buildDifficultyPill(difficulty));
     badgesRow.appendChild(buildClassPill(heroClass));
     badgesRow.appendChild(el('span', 'hero-level-pill tabular', `Lv.${heroLevel}`));
     heroInfo.appendChild(badgesRow);
     const rankLabel = el('div', 'ending-hero-rank', rankDef.title);
     rankLabel.style.color = rankDef.accentColor;
     heroInfo.appendChild(rankLabel);
-    showcase.appendChild(heroInfo);
-    plaque.appendChild(showcase);
+    heroMini.appendChild(heroInfo);
+    ccRight.appendChild(heroMini);
+
+    ccCard.appendChild(ccRight);
+    plaque.appendChild(ccCard);
 
     plaque.appendChild(el('p', 'ending-epilogue', result.epilogue));
 
     const metrics = el('div', 'ending-metrics');
     const metricItems: Array<[string, string]> = [
-      ['通关职业', cls.name],
+      ['难度与职业', `${diffDef.name} · ${cls.name}`],
       ['总行进步数', `${result.steps.toLocaleString()} 步`],
       ['剩余生命值', `${result.remainingHp.toLocaleString()} HP`],
       ['暗墙探索率', `${result.secretsFound} / ${result.totalSecrets}`],
       ['最终攻防', `${state.player.atk} 攻 / ${state.player.def} 防`],
-      ['最终境界', `Lv.${heroLevel} · ${rankDef.title}`],
+      [
+        '秘宝使用',
+        `炸弹 ${result.bombsUsed ?? state.bombsUsed ?? 0} · 飞羽 ${result.warpsUsed ?? state.warpsUsed ?? 0}`,
+      ],
     ];
 
     for (const [label, val] of metricItems) {
@@ -1465,12 +1675,13 @@ export class ModalManager {
     });
     this.footerEl.appendChild(loadBtn);
 
-    const titleBtn = el('button', 'btn-stone', '换职业再战');
+    const titleBtn = el('button', 'btn-stone', '换职业/难度再战');
     titleBtn.id = 'btn-ending-title';
     titleBtn.type = 'button';
     titleBtn.addEventListener('click', () => {
       this.cb.onPlaySelect();
       this.selectedClass = heroClass;
+      this.selectedDifficulty = difficulty;
       this.showTitle();
     });
     this.footerEl.appendChild(titleBtn);
@@ -1481,16 +1692,15 @@ export class ModalManager {
     restartBtn.addEventListener('click', () => {
       this.cb.onPlaySelect();
       this.closeInternal();
-      this.cb.onStartNewGame(heroClass);
+      this.cb.onStartNewGame(heroClass, difficulty);
     });
     this.footerEl.appendChild(restartBtn);
   }
 
   // =========================================================================
-  // 7. Dramatic Boss Entrance & Turn-by-Turn Clash Cinema (~1.5–2.2s)
+  // 7. Dramatic 5-Boss Entrance & Turn-by-Turn Clash Cinema (~1.5–2.2s)
   // =========================================================================
   public openBossCinema(req: BossCinemaRequest): void {
-    // Cancel any lingering session safely
     this.stopBossCinemaLoop();
 
     if (!this.bossCinemaEl || !this.bcCanvas) {
@@ -1504,14 +1714,13 @@ export class ModalManager {
       return;
     }
 
-    const { floor, monster, heroClass, heroRank, heroLevel, transcript } = req;
-    const cls = getHeroClassDef(heroClass);
+    const { floor, monster, heroClass, heroRank, heroLevel, difficulty, transcript } = req;
+    const cls = getEffectiveClassNumbers(heroClass, difficulty);
     const palette = BOSS_ARENA_PALETTES[monster.id] ?? DEFAULT_BOSS_PALETTE;
 
     this.bossCinemaActive = true;
     this.bossCinemaCompleteCb = req.onComplete;
 
-    // Populate header, fighters, battle cry, and combat trait/class meta strip
     if (this.bcKicker) {
       this.bcKicker.textContent = `⚔ ${floor}F BOSS 决战 · ${monster.name}`;
     }
@@ -1537,7 +1746,14 @@ export class ModalManager {
         this.bcMeta.appendChild(el('span', 'mb-cross-tag', '✝ 圣银十字架 2×'));
       }
       if (transcript.hasFirstHitBurst) {
-        this.bcMeta.appendChild(el('span', 'mb-class-tag tag-iaido', '居合首击 1.6×'));
+        this.bcMeta.appendChild(
+          el('span', 'mb-class-tag tag-iaido', `居合首击 ${cls.firstHitMult}×`)
+        );
+      }
+      if (transcript.thornsDamage > 0) {
+        this.bcMeta.appendChild(
+          el('span', 'mb-class-tag tag-thorns tabular', `反伤 -${transcript.thornsDamage}`)
+        );
       }
       if (transcript.magicMitigated > 0) {
         this.bcMeta.appendChild(
@@ -1577,7 +1793,6 @@ export class ModalManager {
     updateBars(transcript.initialHeroHp, transcript.initialBossHp);
     this.bossCinemaEl.classList.remove('hidden');
 
-    // Choreography timing budget: Phase 1 (550ms) + Phase 2 (900-1250ms adaptive) + Phase 3 (380ms)
     const PHASE1_MS = 550;
     const PHASE3_MS = 380;
     const steps = transcript.steps;
@@ -1600,7 +1815,6 @@ export class ModalManager {
     let finisherTriggered = false;
     let lastHitSfxAt = -999;
 
-    // Live animation effect queues
     const popups: CinemaPopup[] = [];
     const particles: CinemaParticle[] = [];
     const slashes: CinemaSlashFx[] = [];
@@ -1703,7 +1917,7 @@ export class ModalManager {
           popups.push({
             x: baseBossX,
             y: actorY - 94,
-            text: '居合 1.6×!',
+            text: `居合 ${cls.firstHitMult}×!`,
             color: '#fca5a5',
             startTime: nowMs,
             durationMs: 620,
@@ -1718,6 +1932,19 @@ export class ModalManager {
             startTime: nowMs,
             durationMs: 520,
             fontSize: 17,
+          });
+        }
+
+        if (step.thornsRecoil && step.thornsRecoil > 0) {
+          heroFlashStart = nowMs;
+          popups.push({
+            x: baseHeroX,
+            y: actorY - 62,
+            text: `反伤 -${step.thornsRecoil}`,
+            color: '#fdba74',
+            startTime: nowMs,
+            durationMs: 440,
+            fontSize: 16,
           });
         }
 
@@ -1737,11 +1964,11 @@ export class ModalManager {
         return;
       }
 
-      // Boss counter-strike
+      // Boss counter-strike (normal, double_hit, triple_hit, magic, armor_pierce)
       bossLungeStart = nowMs;
       heroFlashStart = nowMs;
       shakeStart = nowMs;
-      shakeIntensity = step.isDoubleHit ? 6.5 : 4.5;
+      shakeIntensity = step.isTripleHit ? 8 : step.isDoubleHit ? 6.5 : 4.5;
 
       slashes.push({
         target: 'hero',
@@ -1750,6 +1977,7 @@ export class ModalManager {
         angle: Math.PI * 0.75,
         isMagic: step.isMagic,
         isDouble: step.isDoubleHit,
+        isTriple: step.isTripleHit,
       });
 
       popups.push({
@@ -1770,6 +1998,26 @@ export class ModalManager {
           color: '#38bdf8',
           startTime: nowMs,
           durationMs: 520,
+          fontSize: 15,
+        });
+      } else if (step.isTripleHit) {
+        popups.push({
+          x: baseHeroX,
+          y: actorY - 88,
+          text: '三连击!',
+          color: '#fda4af',
+          startTime: nowMs,
+          durationMs: 460,
+          fontSize: 16,
+        });
+      } else if (step.isArmorPierce) {
+        popups.push({
+          x: baseHeroX,
+          y: actorY - 88,
+          text: step.isDoubleHit ? '破甲二连!' : '破甲!',
+          color: '#fde047',
+          startTime: nowMs,
+          durationMs: 460,
           fontSize: 15,
         });
       } else if (step.isDoubleHit) {
@@ -1806,7 +2054,6 @@ export class ModalManager {
 
       const elapsed = nowMs - startTime;
 
-      // Advance transcript steps in exact deterministic order
       if (elapsed >= PHASE1_MS) {
         const clashElapsed = elapsed - PHASE1_MS;
         const targetIdx = Math.min(steps.length, Math.floor(clashElapsed / stepMs) + 1);
@@ -1816,7 +2063,6 @@ export class ModalManager {
         }
       }
 
-      // Enter Phase 3 Finisher Burst
       if (!finisherTriggered && elapsed >= PHASE1_MS + phase2Ms) {
         finisherTriggered = true;
         finisherStart = nowMs;
@@ -1849,7 +2095,6 @@ export class ModalManager {
         }
       }
 
-      // Compute camera shake
       let sx = 0;
       let sy = 0;
       const shakeAge = nowMs - shakeStart;
@@ -1863,7 +2108,6 @@ export class ModalManager {
       ctx.clearRect(0, 0, W, H);
       ctx.translate(sx, sy);
 
-      // 1. Atmospheric Dark Dungeon Arena Backdrop
       const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
       bgGrad.addColorStop(0, '#140f0d');
       bgGrad.addColorStop(0.62, '#1d1512');
@@ -1871,7 +2115,6 @@ export class ModalManager {
       ctx.fillStyle = bgGrad;
       ctx.fillRect(-16, -16, W + 32, H + 32);
 
-      // Subtle arena floor line & glowing rune circle silhouettes
       const floorY = actorY + 56;
       ctx.strokeStyle = 'rgba(200, 155, 60, 0.28)';
       ctx.lineWidth = 2;
@@ -1880,14 +2123,12 @@ export class ModalManager {
       ctx.lineTo(W - 24, floorY);
       ctx.stroke();
 
-      // Spotlight behind Hero (class-tinted)
       const heroSpot = ctx.createRadialGradient(baseHeroX, actorY, 12, baseHeroX, actorY, 130);
       heroSpot.addColorStop(0, cls.glowColor);
       heroSpot.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = heroSpot;
       ctx.fillRect(0, 0, W, H);
 
-      // Spotlight behind Boss (Boss-themed menacing glow)
       const bossAliveAlpha = finisherTriggered
         ? Math.max(0, 1 - (nowMs - finisherStart) / 220)
         : 1;
@@ -1911,7 +2152,6 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // Compute entrance slide & combat lunge offsets
       const introP = Math.min(1, elapsed / 380);
       const easeIntro = 1 - Math.pow(1 - introP, 3);
       let heroX = baseHeroX - (1 - easeIntro) * 140;
@@ -1928,7 +2168,6 @@ export class ModalManager {
         bossX -= Math.sin(lp * Math.PI) * 92;
       }
 
-      // Recoil on hit
       const hFlashAge = nowMs - heroFlashStart;
       if (hFlashAge >= 0 && hFlashAge < 130) {
         heroX -= (1 - hFlashAge / 130) * 16;
@@ -1940,7 +2179,6 @@ export class ModalManager {
 
       const animFrame = Math.floor(nowMs / 180) % 2;
 
-      // 2. Hero Aura + Crisp 24x24 Scaled Hero Sprite
       this.cb.renderCinemaHeroAura(ctx, heroRank, nowMs, heroX, actorY + 8, 128, heroClass);
       const heroSprite = this.cb.getHeroSpriteCanvas('right', heroRank, heroClass, animFrame);
       if (heroSprite) {
@@ -1966,12 +2204,10 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // 3. Menacing Boss Aura Ring + Crisp 24x24 Scaled Boss Sprite
       if (bossAliveAlpha > 0) {
         ctx.save();
         ctx.globalAlpha = bossAliveAlpha;
 
-        // Pulsing dark aura ring under Boss
         const ringPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
         ctx.save();
         ctx.translate(bossX, actorY + 52);
@@ -2009,7 +2245,6 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // 4. Phase 1 Dramatic Diagonal VS Clash Flash
       if (elapsed >= 160 && elapsed < PHASE1_MS) {
         const vp = (elapsed - 160) / (PHASE1_MS - 160);
         const alpha = Math.sin(vp * Math.PI);
@@ -2032,7 +2267,6 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // 5. Vampire Blood Siphon Wave (14F Blood Lord)
       for (let i = drainBeams.length - 1; i >= 0; i--) {
         const beam = drainBeams[i];
         const bp = (nowMs - beam.startTime) / beam.durationMs;
@@ -2048,7 +2282,6 @@ export class ModalManager {
         ctx.quadraticCurveTo(W * 0.5, actorY - 64, bossX, actorY);
         ctx.stroke();
 
-        // Traveling blood droplets
         for (let d = 0; d < 6; d++) {
           const t = (bp * 1.4 + d * 0.16) % 1;
           const bx = (1 - t) * (1 - t) * heroX + 2 * (1 - t) * t * (W * 0.5) + t * t * bossX;
@@ -2061,7 +2294,6 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // 6. Active Rank Slash & Boss Strike VFX
       for (let i = slashes.length - 1; i >= 0; i--) {
         const sl = slashes[i];
         const sp = (nowMs - sl.startTime) / sl.durationMs;
@@ -2085,7 +2317,6 @@ export class ModalManager {
             ctx.restore();
           }
         } else {
-          // Boss attack slash / magic burst on Hero
           ctx.save();
           ctx.globalAlpha = 1 - sp * sp;
           if (sl.isMagic) {
@@ -2096,7 +2327,7 @@ export class ModalManager {
             ctx.arc(baseHeroX, actorY, rad, 0, Math.PI * 2);
             ctx.stroke();
           } else {
-            const offsets = sl.isDouble ? [-14, 14] : [0];
+            const offsets = sl.isTriple ? [-22, 0, 22] : sl.isDouble ? [-14, 14] : [0];
             ctx.strokeStyle = palette.bolt;
             ctx.lineWidth = 6;
             ctx.lineCap = 'round';
@@ -2110,7 +2341,6 @@ export class ModalManager {
         }
       }
 
-      // 7. Finisher Shockwaves + Boss Shatter Particles + Victory Stamp
       if (finisherTriggered) {
         const fp = Math.min(1, (nowMs - finisherStart) / PHASE3_MS);
         ctx.save();
@@ -2121,7 +2351,6 @@ export class ModalManager {
         ctx.stroke();
         ctx.restore();
 
-        // Bold "BOSS 讨伐！" celebration stamp
         const stampScale = fp < 0.25 ? 1.38 - (fp / 0.25) * 0.38 : 1;
         ctx.save();
         ctx.translate(W * 0.5, H * 0.42);
@@ -2139,7 +2368,6 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // 8. Pixel Sparks & Shatter Particles
       for (let i = particles.length - 1; i >= 0; i--) {
         const pt = particles[i];
         const age = (nowMs - pt.startTime) / 1000;
@@ -2157,7 +2385,6 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // 9. Floating Damage & Skill Callout Popups
       for (let i = popups.length - 1; i >= 0; i--) {
         const pop = popups[i];
         const p = (nowMs - pop.startTime) / pop.durationMs;
@@ -2179,7 +2406,6 @@ export class ModalManager {
         ctx.restore();
       }
 
-      // 10. Finisher White-Gold Screen Flash
       const sfAge = nowMs - screenFlashStart;
       if (sfAge >= 0 && sfAge < 220) {
         ctx.save();

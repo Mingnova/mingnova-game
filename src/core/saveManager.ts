@@ -1,15 +1,20 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Save Manager
+ * 《微光魔塔》(Tower of Ember) — Save Manager (v4, SAVE_VERSION = 2)
  * Supports 3 manual slots (slot_1..slot_3) + floor-entry auto-save (auto_floor),
  * using localStorage in browsers and an automatic in-memory fallback in Node/Vitest.
+ * Cleanly rejects incompatible v1 (11x11 21F) saves when loading or listing slots.
  */
 
 import {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
+  GRID_SIZE,
   SAVE_VERSION,
   computeHeroLevel,
   computeHeroRank,
+  isValidDifficulty,
   isValidHeroClass,
+  type DifficultyMode,
   type GameState,
   type HeroClassId,
   type HeroRank,
@@ -82,9 +87,20 @@ export function normalizeGameState(state: GameState): GameState {
   const heroClass: HeroClassId = isValidHeroClass(state.player.heroClass)
     ? state.player.heroClass
     : DEFAULT_HERO_CLASS;
+  const difficulty: DifficultyMode = isValidDifficulty(state.difficulty)
+    ? state.difficulty
+    : DEFAULT_DIFFICULTY;
+
   const normalizedPlayer: PlayerStats = {
     ...state.player,
     heroClass,
+    bombs: typeof state.player.bombs === 'number' ? state.player.bombs : 0,
+    warpFeathers:
+      typeof state.player.warpFeathers === 'number'
+        ? state.player.warpFeathers
+        : 0,
+    hasFrostCharm: Boolean(state.player.hasFrostCharm),
+    hasFlameCharm: Boolean(state.player.hasFlameCharm),
   };
 
   const currentRank = computeHeroRank(normalizedPlayer);
@@ -103,18 +119,41 @@ export function normalizeGameState(state: GameState): GameState {
       ? Math.max(state.highestLevelReached, currentLevel)
       : currentLevel;
 
+  const bombsUsed =
+    typeof state.bombsUsed === 'number' && state.bombsUsed >= 0
+      ? state.bombsUsed
+      : 0;
+  const warpsUsed =
+    typeof state.warpsUsed === 'number' && state.warpsUsed >= 0
+      ? state.warpsUsed
+      : 0;
+
   const normalizedEnding = state.ending
     ? {
         ...state.ending,
         heroClass: isValidHeroClass(state.ending.heroClass)
           ? state.ending.heroClass
           : heroClass,
+        difficulty: isValidDifficulty(state.ending.difficulty)
+          ? state.ending.difficulty
+          : difficulty,
+        bombsUsed:
+          typeof state.ending.bombsUsed === 'number'
+            ? state.ending.bombsUsed
+            : bombsUsed,
+        warpsUsed:
+          typeof state.ending.warpsUsed === 'number'
+            ? state.ending.warpsUsed
+            : warpsUsed,
       }
     : null;
 
   return {
     ...state,
+    difficulty,
     player: normalizedPlayer,
+    bombsUsed,
+    warpsUsed,
     ending: normalizedEnding,
     highestRankReached,
     highestLevelReached,
@@ -124,24 +163,46 @@ export function normalizeGameState(state: GameState): GameState {
 export function isValidGameState(value: unknown): value is GameState {
   if (!value || typeof value !== 'object') return false;
   const s = value as Partial<GameState>;
-  return (
-    typeof s.floor === 'number' &&
-    typeof s.maxFloorReached === 'number' &&
-    Array.isArray(s.visitedFloors) &&
-    s.playerPos !== null &&
-    typeof s.playerPos === 'object' &&
-    typeof s.playerPos?.x === 'number' &&
-    typeof s.playerPos?.y === 'number' &&
-    s.player !== null &&
-    typeof s.player === 'object' &&
-    typeof s.player?.hp === 'number' &&
-    typeof s.player?.atk === 'number' &&
-    typeof s.player?.def === 'number' &&
-    s.floors !== null &&
-    typeof s.floors === 'object' &&
-    s.storyFlags !== null &&
-    typeof s.storyFlags === 'object'
-  );
+  if (
+    typeof s.floor !== 'number' ||
+    typeof s.maxFloorReached !== 'number' ||
+    !Array.isArray(s.visitedFloors) ||
+    !s.playerPos ||
+    typeof s.playerPos !== 'object' ||
+    typeof s.playerPos.x !== 'number' ||
+    typeof s.playerPos.y !== 'number' ||
+    s.playerPos.x < 0 ||
+    s.playerPos.x >= GRID_SIZE ||
+    s.playerPos.y < 0 ||
+    s.playerPos.y >= GRID_SIZE ||
+    !s.player ||
+    typeof s.player !== 'object' ||
+    typeof s.player.hp !== 'number' ||
+    typeof s.player.atk !== 'number' ||
+    typeof s.player.def !== 'number' ||
+    !s.floors ||
+    typeof s.floors !== 'object' ||
+    !s.storyFlags ||
+    typeof s.storyFlags !== 'object'
+  ) {
+    return false;
+  }
+
+  // Verify active floor grid matches v4 GRID_SIZE (rejects legacy 11x11 grids cleanly)
+  const activeFloor = (s.floors as Record<number, { grid?: unknown[][] }>)[
+    s.floor
+  ];
+  if (
+    !activeFloor ||
+    !Array.isArray(activeFloor.grid) ||
+    activeFloor.grid.length !== GRID_SIZE ||
+    !Array.isArray(activeFloor.grid[0]) ||
+    activeFloor.grid[0].length !== GRID_SIZE
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 export function serializeGameState(state: GameState): string {
@@ -178,6 +239,7 @@ export class SaveManager {
     const floorData = normalized.floors[normalized.floor];
     const heroClass: HeroClassId =
       normalized.player.heroClass ?? DEFAULT_HERO_CLASS;
+    const difficulty: DifficultyMode = normalized.difficulty;
     const meta: SaveSlotMeta = {
       slotId,
       savedAt: Date.now(),
@@ -189,12 +251,13 @@ export class SaveManager {
       gold: normalized.player.gold,
       steps: normalized.steps,
       heroClass,
+      difficulty,
     };
 
     const payload: SaveData = {
       version: SAVE_VERSION,
       meta,
-      state: cloneGameState(normalized),
+      state: normalized,
     };
 
     try {
@@ -219,15 +282,21 @@ export class SaveManager {
       ) {
         return null;
       }
-      const normalizedState = normalizeGameState(cloneGameState(parsed.state));
+      const normalizedState = normalizeGameState(parsed.state);
       const metaHeroClass: HeroClassId = isValidHeroClass(parsed.meta.heroClass)
         ? parsed.meta.heroClass
         : (normalizedState.player.heroClass ?? DEFAULT_HERO_CLASS);
+      const metaDifficulty: DifficultyMode = isValidDifficulty(
+        parsed.meta.difficulty,
+      )
+        ? parsed.meta.difficulty
+        : normalizedState.difficulty;
       return {
         version: parsed.version,
         meta: {
           ...parsed.meta,
           heroClass: metaHeroClass,
+          difficulty: metaDifficulty,
         },
         state: normalizedState,
       };

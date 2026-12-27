@@ -1,16 +1,20 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Application Entry Point & Orchestrator
- * Wires GameEngine, enlarged 1056×1056 CanvasRenderer, 5-Track BGM SoundEngine,
- * HudController, ModalManager (3-Class Selector + Boss Cinema),
- * throttled Arrow/WASD hold-to-walk keyboard controls, and Canvas tap/click interactions.
+ * 《微光魔塔》(Tower of Ember) — Application Entry Point & Orchestrator (v4 · 50F × 17×17)
+ * Wires GameEngine, Dual-Mode 17×17 CanvasRenderer (Follow + Overview + Minimap),
+ * 7-Track BGM SoundEngine, HudController, ModalManager (Dual Difficulty + 3-Class Selector,
+ * 50F 5-Act Intel Teleporter, CC Portrait Dialogues/Endings, 5 Major Boss Cinemas),
+ * BFS safe auto-pathing, Symmetric Warp Feather preview, and Arrow/WASD + hotkeys.
  */
 
 import { GameEngine } from './core/gameEngine';
 import {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
   computeHeroLevel,
+  getDifficultyDef,
   getHeroClassDef,
   type BgmTrack,
+  type DifficultyMode,
   type Direction,
   type EndingResult,
   type GameEvent,
@@ -38,6 +42,7 @@ import { ModalManager } from './ui/modals';
 
 const HOLD_REPEAT_MS = 120;
 const MIN_STEP_GAP_MS = 85;
+const AUTO_WALK_STEP_MS = 55;
 
 function enrichEnding(result: EndingResult): EndingResult {
   const rich = ENDINGS[result.endingId];
@@ -52,12 +57,20 @@ function enrichEnding(result: EndingResult): EndingResult {
 function resolveBgmTrack(state: GameState): BgmTrack {
   if (state.ending) return 'victory';
   const theme = state.floors[state.floor]?.theme;
-  if (theme === 'act1' || theme === 'act2' || theme === 'act3') {
+  if (
+    theme === 'act1' ||
+    theme === 'act2' ||
+    theme === 'act3' ||
+    theme === 'act4' ||
+    theme === 'act5'
+  ) {
     return theme;
   }
-  if (state.floor <= 7) return 'act1';
-  if (state.floor <= 14) return 'act2';
-  return 'act3';
+  if (state.floor <= 10) return 'act1';
+  if (state.floor <= 20) return 'act2';
+  if (state.floor <= 30) return 'act3';
+  if (state.floor <= 40) return 'act4';
+  return 'act5';
 }
 
 function dirDelta(dir: Direction): { dx: number; dy: number } {
@@ -133,9 +146,10 @@ function bootstrap(): void {
   const engine = new GameEngine(GAME_CONTENT, {
     autoSaveOnFloorChange: true,
     maxUndoSteps: 20,
+    difficulty: DEFAULT_DIFFICULTY,
   });
 
-  // Omit tileSize so CanvasRenderer uses its upgraded default tileSize = 96 (1056×1056 logical)
+  // Uses upgraded default tileSize = 96 (1056×1056 logical canvas; 11×11 follow + 17×17 overview)
   const renderer = new CanvasRenderer(canvas, {
     showDamageBadges: true,
     monsters: MONSTERS,
@@ -149,6 +163,15 @@ function bootstrap(): void {
   let moveRepeatTimer: number | null = null;
   let lastMoveTime = 0;
 
+  // BFS smooth auto-pathing state
+  let autoWalkQueue: Direction[] = [];
+  let autoWalkTimer: number | null = null;
+
+  // Symmetric Warp Feather preview state
+  let warpArmed = false;
+  let warpHovering = false;
+  let warpAutoSwitchedOverview = false;
+
   const stopKeyboardHold = (): void => {
     heldDirs.length = 0;
     if (moveRepeatTimer !== null) {
@@ -157,8 +180,20 @@ function bootstrap(): void {
     }
   };
 
+  const stopAutoWalk = (): void => {
+    autoWalkQueue = [];
+    if (autoWalkTimer !== null) {
+      window.clearTimeout(autoWalkTimer);
+      autoWalkTimer = null;
+    }
+  };
+
   let hud!: HudController;
   let modals!: ModalManager;
+
+  const canActInDungeon = (): boolean => {
+    return !modals.isTitleOpen() && !modals.isAnyModalOpen();
+  };
 
   const syncHud = (state: GameState): void => {
     hud.update(state, {
@@ -166,8 +201,38 @@ function bootstrap(): void {
       showDamage: renderer.getShowDamageBadges(),
       muted: soundEngine.isMuted(),
       bgmMuted: soundEngine.isBgmMuted(),
+      viewMode: renderer.getViewMode(),
+      warpArmed,
       holyWaterHeal: engine.getHolyWaterHealAmount(),
     });
+  };
+
+  const syncWarpPreview = (): void => {
+    const state = engine.getState();
+    if (
+      (warpArmed || warpHovering) &&
+      canActInDungeon() &&
+      (state.player.warpFeathers ?? 0) > 0
+    ) {
+      renderer.setWarpPreview(engine.getWarpFeatherTarget());
+    } else {
+      renderer.setWarpPreview(null);
+    }
+  };
+
+  const clearWarpArmed = (restoreView = true): void => {
+    const wasArmed = warpArmed;
+    warpArmed = false;
+    if (restoreView && warpAutoSwitchedOverview) {
+      warpAutoSwitchedOverview = false;
+      if (renderer.getViewMode() === 'overview') {
+        renderer.setViewMode('follow');
+      }
+    }
+    syncWarpPreview();
+    if (wasArmed) {
+      syncHud(engine.getState());
+    }
   };
 
   const syncBgmForState = (state: GameState): void => {
@@ -175,15 +240,40 @@ function bootstrap(): void {
     soundEngine.playBgm(resolveBgmTrack(state));
   };
 
-  const canActInDungeon = (): boolean => {
-    return !modals.isTitleOpen() && !modals.isAnyModalOpen();
+  const startAutoWalk = (path: Direction[]): void => {
+    stopAutoWalk();
+    if (path.length === 0) return;
+    autoWalkQueue = [...path];
+
+    const stepNext = (): void => {
+      autoWalkTimer = null;
+      if (autoWalkQueue.length === 0 || !canActInDungeon()) {
+        stopAutoWalk();
+        return;
+      }
+      const floorBefore = engine.getState().floor;
+      const dir = autoWalkQueue.shift()!;
+      const res = engine.move(dir);
+      const floorAfter = engine.getState().floor;
+      if (!res.ok || floorAfter !== floorBefore || modals.isAnyModalOpen()) {
+        stopAutoWalk();
+        return;
+      }
+      if (autoWalkQueue.length > 0) {
+        autoWalkTimer = window.setTimeout(stepNext, AUTO_WALK_STEP_MS);
+      }
+    };
+
+    stepNext();
   };
 
   const performMove = (dir: Direction): boolean => {
     if (!canActInDungeon()) return false;
+    stopAutoWalk();
+    clearWarpArmed();
     lastMoveTime = performance.now();
 
-    // Intercept winnable Boss encounters to play the dramatic 3-phase Boss Clash Cinema
+    // Intercept winnable Major Boss encounters to play the dramatic 3-phase Boss Clash Cinema
     const state = engine.getState();
     const { dx, dy } = dirDelta(dir);
     const targetCell = engine.getCell(state.playerPos.x + dx, state.playerPos.y + dy);
@@ -200,6 +290,7 @@ function bootstrap(): void {
           const heroClass = engine.getHeroClass();
           const heroRank = engine.getHeroRank();
           const heroLevel = computeHeroLevel(state.player);
+          const difficulty = engine.getDifficulty();
 
           soundEngine.playBgm('boss');
           soundEngine.playBossIntro();
@@ -210,6 +301,7 @@ function bootstrap(): void {
             heroClass,
             heroRank,
             heroLevel,
+            difficulty,
             transcript,
             onComplete: () => {
               engine.move(dir);
@@ -222,12 +314,25 @@ function bootstrap(): void {
     }
 
     const res = engine.move(dir);
-    // Stop auto-repeat if we bumped into a wall, locked door, fatal monster, or opened a modal
     if (!res.ok || modals.isAnyModalOpen()) {
       stopKeyboardHold();
       hud.stopDpadRepeat();
     }
     return res.ok;
+  };
+
+  const handleToggleViewMode = (): void => {
+    if (modals.isTitleOpen() || modals.isBossCinemaOpen()) return;
+    warpAutoSwitchedOverview = false;
+    const next = renderer.toggleViewMode();
+    soundEngine.playSelect();
+    syncHud(engine.getState());
+    hud.setStatusMessage(
+      next === 'overview'
+        ? '已切换为 17×17 全局鸟瞰视角（再按 Tab 或点右上角切回跟随）'
+        : '已切换为 11×11 勇者平滑跟随镜头',
+      'info'
+    );
   };
 
   const toggleMonsterBook = (): void => {
@@ -244,6 +349,8 @@ function bootstrap(): void {
       return;
     }
     stopKeyboardHold();
+    stopAutoWalk();
+    clearWarpArmed();
     hud.hideInspect();
     soundEngine.playSelect();
     modals.openMonsterBook();
@@ -263,6 +370,8 @@ function bootstrap(): void {
       return;
     }
     stopKeyboardHold();
+    stopAutoWalk();
+    clearWarpArmed();
     hud.hideInspect();
     soundEngine.playSelect();
     modals.openTeleporter();
@@ -276,6 +385,8 @@ function bootstrap(): void {
     }
     if (modals.isAnyModalOpen()) return;
     stopKeyboardHold();
+    stopAutoWalk();
+    clearWarpArmed();
     hud.hideInspect();
     soundEngine.playSelect();
     modals.openSaveModal();
@@ -284,6 +395,8 @@ function bootstrap(): void {
   const handleUsePickaxe = (): void => {
     if (!canActInDungeon()) return;
     stopKeyboardHold();
+    stopAutoWalk();
+    clearWarpArmed();
     hud.hideInspect();
     engine.usePickaxe();
   };
@@ -291,13 +404,73 @@ function bootstrap(): void {
   const handleUseHolyWater = (): void => {
     if (!canActInDungeon()) return;
     stopKeyboardHold();
+    stopAutoWalk();
+    clearWarpArmed();
     hud.hideInspect();
     engine.useHolyWater();
   };
 
+  const handleUseBomb = (): void => {
+    if (!canActInDungeon()) return;
+    stopKeyboardHold();
+    stopAutoWalk();
+    clearWarpArmed();
+    hud.hideInspect();
+    engine.useBomb();
+  };
+
+  const handleUseWarpFeather = (): void => {
+    if (!canActInDungeon()) return;
+    stopKeyboardHold();
+    stopAutoWalk();
+    hud.hideInspect();
+
+    const state = engine.getState();
+    if ((state.player.warpFeathers ?? 0) <= 0) {
+      clearWarpArmed();
+      engine.useWarpFeather();
+      return;
+    }
+
+    if (!warpArmed) {
+      const preview = engine.getWarpFeatherTarget();
+      warpArmed = true;
+      // Show full 17x17 overview so player can immediately see the symmetric destination across the map
+      if (renderer.getViewMode() === 'follow') {
+        renderer.setViewMode('overview');
+        warpAutoSwitchedOverview = true;
+      }
+      renderer.setWarpPreview(preview);
+      syncHud(state);
+
+      if (!preview.valid) {
+        soundEngine.playBlocked();
+        hud.setStatusMessage(
+          `对称飞羽落点 (${preview.to.x}, ${preview.to.y}) 无法落脚：${preview.reason ?? '目标受阻'}（按 Esc 取消）`,
+          'warn'
+        );
+      } else {
+        soundEngine.playSelect();
+        const hazardNote =
+          preview.hazard.totalDmg > 0 ? `（落点环境扣血 -${preview.hazard.totalDmg}）` : '';
+        hud.setStatusMessage(
+          `对称飞羽瞄准 (${preview.to.x}, ${preview.to.y})${hazardNote} — 再按 C 或点飞羽确认瞬移，按 Esc 取消`,
+          'good'
+        );
+      }
+      return;
+    }
+
+    // Second press while armed: execute warp & restore view cleanly
+    const res = engine.useWarpFeather();
+    clearWarpArmed(true);
+    if (!res.ok && res.message) {
+      hud.setStatusMessage(res.message, 'warn');
+    }
+  };
+
   const handleUndo = (): void => {
     if (modals.isTitleOpen() || modals.isBossCinemaOpen()) return;
-    // Allow undo when no dialogue/shop/ending blocks, or close book/tp/save first
     const active = modals.getActiveModal();
     if (active === 'monster_book' || active === 'teleporter' || active === 'save') {
       modals.closeInternal();
@@ -305,6 +478,8 @@ function bootstrap(): void {
       return;
     }
     stopKeyboardHold();
+    stopAutoWalk();
+    clearWarpArmed();
     hud.hideInspect();
     engine.undo();
   };
@@ -353,8 +528,19 @@ function bootstrap(): void {
     onOpenTeleporter: toggleTeleporter,
     onUsePickaxe: handleUsePickaxe,
     onUseHolyWater: handleUseHolyWater,
+    onUseBomb: handleUseBomb,
+    onUseWarpFeather: handleUseWarpFeather,
+    onWarpHoverStart: () => {
+      warpHovering = true;
+      syncWarpPreview();
+    },
+    onWarpHoverEnd: () => {
+      warpHovering = false;
+      syncWarpPreview();
+    },
     onUndo: handleUndo,
     onOpenSave: toggleSaveModal,
+    onToggleViewMode: handleToggleViewMode,
     onToggleDamageOverlay: handleToggleDamageOverlay,
     onToggleSound: handleToggleSound,
     onToggleBgm: handleToggleBgm,
@@ -363,36 +549,44 @@ function bootstrap(): void {
   modals = new ModalManager(sprites, {
     getState: () => engine.getState(),
     getFloorMonsters: () => engine.getCurrentFloorMonsters(),
+    getFloorSummary: (floorNum) => engine.getFloorSummary(floorNum),
     getDialogue: (id) => GAME_CONTENT.dialogues[id],
     getShop: (id) => GAME_CONTENT.shops[id],
     getEffectiveShopOption: (shopId, optionId) =>
       engine.getEffectiveShopOption(shopId, optionId),
     getItems: () => ITEMS,
     getSaveSlots: () => engine.listSaveSlots(),
-    onStartNewGame: (heroClass: HeroClassId) => {
+    onStartNewGame: (heroClass: HeroClassId, difficulty: DifficultyMode) => {
       stopKeyboardHold();
+      stopAutoWalk();
+      clearWarpArmed(true);
       hud.hideInspect();
-      engine.startNewGame(heroClass);
+      engine.startNewGame(heroClass, difficulty);
       const s = engine.getState();
       const cls = getHeroClassDef(heroClass);
+      const diffDef = getDifficultyDef(difficulty);
       syncBgmForState(s);
       hud.showFloorBanner(s.floor, s.floors[s.floor]?.title ?? '微光入口');
       hud.setStatusMessage(
-        `【${cls.name}】踏入微光魔塔 1F，先与前方的守塔仙灵交谈吧！`,
+        `【${cls.name} · ${diffDef.name}】踏入微光魔塔 50 层秘境，先与守塔仙灵交谈吧！`,
         'info'
       );
     },
     onContinueGame: (slotId: SaveSlotId) => {
       stopKeyboardHold();
+      stopAutoWalk();
+      clearWarpArmed(true);
       hud.hideInspect();
       const res = engine.loadFromSlot(slotId);
       if (!res.ok) {
-        engine.startNewGame(modals.getSelectedClass());
+        engine.startNewGame(modals.getSelectedClass(), modals.getSelectedDifficulty());
       }
       syncBgmForState(engine.getState());
     },
     onTeleport: (floor: number) => {
       stopKeyboardHold();
+      stopAutoWalk();
+      clearWarpArmed(true);
       hud.hideInspect();
       engine.teleportTo(floor);
     },
@@ -470,7 +664,7 @@ function bootstrap(): void {
           hud.pulseLevelUp();
           break;
         case 'rank_up':
-          hud.showAscensionBanner(ev.rankDef);
+          hud.showAscensionBanner(ev.rankDef, state.difficulty);
           statusMsg = state.lastMessage;
           statusTone = 'good';
           break;
@@ -487,10 +681,21 @@ function bootstrap(): void {
           statusTone = 'good';
           break;
         case 'secret_revealed':
+        case 'plate_triggered':
           statusMsg = state.lastMessage;
           statusTone = 'good';
           break;
+        case 'hazard_damage':
+          statusMsg = state.lastMessage;
+          statusTone = 'warn';
+          break;
+        case 'item_used':
+          statusMsg = ev.message;
+          statusTone = 'good';
+          break;
         case 'floor_change':
+          stopAutoWalk();
+          clearWarpArmed(false);
           hud.hideInspect();
           syncBgmForState(state);
           hud.showFloorBanner(
@@ -505,12 +710,16 @@ function bootstrap(): void {
           break;
         case 'dialogue_open':
           stopKeyboardHold();
+          stopAutoWalk();
+          clearWarpArmed();
           hud.stopDpadRepeat();
           hud.hideInspect();
           modals.openDialogue(ev.dialogue.id);
           break;
         case 'shop_open':
           stopKeyboardHold();
+          stopAutoWalk();
+          clearWarpArmed();
           hud.stopDpadRepeat();
           hud.hideInspect();
           modals.openShop(ev.shop.id);
@@ -525,6 +734,8 @@ function bootstrap(): void {
           break;
         case 'ending_reached':
           stopKeyboardHold();
+          stopAutoWalk();
+          clearWarpArmed();
           hud.stopDpadRepeat();
           hud.hideInspect();
           soundEngine.playBgm('victory');
@@ -534,6 +745,8 @@ function bootstrap(): void {
           break;
         case 'save_loaded':
         case 'undo': {
+          stopAutoWalk();
+          clearWarpArmed();
           hud.hideInspect();
           syncBgmForState(state);
           if (state.ending) {
@@ -575,7 +788,7 @@ function bootstrap(): void {
   });
 
   // =========================================================================
-  // Keyboard Controls (Boss Cinema Skip, Title Class Cycling, Arrows/WASD + Hotkeys)
+  // Keyboard Controls (Boss Skip, Title Nav, Tab Camera, Arrows/WASD + Hotkeys)
   // =========================================================================
   const ensureMoveLoop = (): void => {
     if (moveRepeatTimer !== null) return;
@@ -595,6 +808,11 @@ function bootstrap(): void {
     const key = ev.key;
     const lower = key.toLowerCase();
 
+    // Any keypress cancels active BFS auto-walk immediately
+    if (autoWalkQueue.length > 0 || autoWalkTimer !== null) {
+      stopAutoWalk();
+    }
+
     // Highest priority: instant skip during Boss Cinema (Space / Enter / Escape)
     if (modals.isBossCinemaOpen()) {
       if (key === ' ' || key === 'Enter' || key === 'Escape') {
@@ -606,7 +824,7 @@ function bootstrap(): void {
       return;
     }
 
-    // On Title Screen, allow Left/Right arrows to browse the 3 classes smoothly
+    // Title Screen navigation (Left/Right classes)
     if (modals.isTitleOpen()) {
       if (!ev.repeat && (key === 'ArrowLeft' || lower === 'a')) {
         ev.preventDefault();
@@ -618,7 +836,16 @@ function bootstrap(): void {
       return;
     }
 
-    // Ctrl+S / Cmd+S or Shift+S -> Save/Load modal (prevent browser Save dialog)
+    // Tab toggles 17x17 Overview / 11x11 Follow camera cleanly
+    if (key === 'Tab' && !modals.isAnyModalOpen()) {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        handleToggleViewMode();
+      }
+      return;
+    }
+
+    // Ctrl+S / Cmd+S or Shift+S -> Save/Load modal
     if ((ev.ctrlKey || ev.metaKey) && lower === 's') {
       ev.preventDefault();
       toggleSaveModal();
@@ -630,10 +857,15 @@ function bootstrap(): void {
       return;
     }
 
-    // Escape closes active modal or inspect toast
+    // Escape cancels Warp Preview, closes active modal, or hides inspect toast
     if (key === 'Escape') {
       ev.preventDefault();
       stopKeyboardHold();
+      if (warpArmed) {
+        clearWarpArmed(true);
+        hud.setStatusMessage('已取消对称飞羽预览', 'info');
+        return;
+      }
       if (modals.isAnyModalOpen()) {
         modals.requestClose();
       } else {
@@ -656,7 +888,7 @@ function bootstrap(): void {
     if (dir) {
       ev.preventDefault();
       if (!canActInDungeon()) return;
-      if (ev.repeat) return; // Handled smoothly by our custom throttle timer
+      if (ev.repeat) return;
 
       const existingIdx = heldDirs.indexOf(dir);
       if (existingIdx !== -1) heldDirs.splice(existingIdx, 1);
@@ -701,6 +933,14 @@ function bootstrap(): void {
         ev.preventDefault();
         handleUsePickaxe();
         break;
+      case 'x':
+        ev.preventDefault();
+        handleUseBomb();
+        break;
+      case 'c':
+        ev.preventDefault();
+        handleUseWarpFeather();
+        break;
       case 'v':
         ev.preventDefault();
         handleToggleDamageOverlay();
@@ -733,14 +973,19 @@ function bootstrap(): void {
 
   window.addEventListener('blur', () => {
     stopKeyboardHold();
+    stopAutoWalk();
     hud.stopDpadRepeat();
   });
 
   // =========================================================================
-  // Canvas Pointer / Touch Interaction (Adjacent Move + Distant Inspect)
+  // Canvas Pointer / Touch Interaction (Minimap Toggle + Adjacent Move + BFS Auto-Path + Inspect)
   // =========================================================================
   canvas.addEventListener('pointermove', (ev: PointerEvent) => {
     if (!canActInDungeon()) {
+      renderer.setHoverTile(null);
+      return;
+    }
+    if (renderer.isPointInMinimap(ev.clientX, ev.clientY)) {
       renderer.setHoverTile(null);
       return;
     }
@@ -753,6 +998,16 @@ function bootstrap(): void {
 
   canvas.addEventListener('click', (ev: MouseEvent) => {
     if (!canActInDungeon()) return;
+
+    // 1. Clicking corner minimap (or overview return pill) toggles 17x17 Overview / Follow mode
+    if (renderer.isPointInMinimap(ev.clientX, ev.clientY)) {
+      stopAutoWalk();
+      handleToggleViewMode();
+      return;
+    }
+
+    stopAutoWalk();
+
     const pos = renderer.canvasPointToGrid(ev.clientX, ev.clientY);
     if (!pos) return;
 
@@ -761,7 +1016,12 @@ function bootstrap(): void {
     const dy = pos.y - state.playerPos.y;
     const dist = Math.abs(dx) + Math.abs(dy);
 
-    // Tapping an adjacent cell moves or interacts directly in that direction
+    if (dist === 0) {
+      hud.hideInspect();
+      return;
+    }
+
+    // 2. Tapping an adjacent cell moves or interacts directly in that direction
     if (dist === 1) {
       const dir: Direction =
         dx === 1 ? 'right' : dx === -1 ? 'left' : dy === 1 ? 'down' : 'up';
@@ -769,7 +1029,7 @@ function bootstrap(): void {
       return;
     }
 
-    // Tapping a distant cell inspects monsters / items / NPCs cleanly
+    // 3. Distant cell: Monster/NPC -> quick-inspect; otherwise BFS safe auto-pathing!
     const cell = engine.getCell(pos.x, pos.y);
     if (!cell) return;
 
@@ -793,6 +1053,15 @@ function bootstrap(): void {
       return;
     }
 
+    const safePath = engine.findSafePath(pos.x, pos.y);
+    if (safePath && safePath.length > 0) {
+      clearWarpArmed();
+      hud.hideInspect();
+      startAutoWalk(safePath);
+      return;
+    }
+
+    // Fallback contextual hints for unreachable distant items / gates / hazards
     if (cell.itemId) {
       const item = ITEMS[cell.itemId];
       if (item) {
@@ -805,6 +1074,23 @@ function bootstrap(): void {
     if (cell.tile === 'wall_sealed') {
       hud.hideInspect();
       hud.setStatusMessage('封印裂纹墙：靠近后使用【破墙镐】(P) 即可击碎', 'info');
+      return;
+    }
+
+    if (cell.tile === 'door_gate') {
+      hud.hideInspect();
+      hud.setStatusMessage('机关铁栅门：踩踏本层对应的发光压力板即可远程开启', 'info');
+      return;
+    }
+
+    if (cell.tile === 'terrain_frost' || cell.tile === 'terrain_lava') {
+      const label = cell.tile === 'terrain_frost' ? '寒霜冰面' : '炽热熔岩';
+      const charmName = cell.tile === 'terrain_frost' ? '寒霜护符' : '火焰护符';
+      hud.hideInspect();
+      hud.setStatusMessage(
+        `${label}：未持【${charmName}】踩踏将承受环境扣血，请靠近后手动行进`,
+        'warn'
+      );
       return;
     }
 

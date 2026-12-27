@@ -1,26 +1,38 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Deterministic Combat Math Engine
- * Zero UI/DOM dependencies; pure functions for 3-class combat preview, Hero Rank perks,
+ * 《微光魔塔》(Tower of Ember) — Deterministic Combat Math Engine (v4)
+ * Zero UI/DOM dependencies; pure functions for 3-class × 2-difficulty combat preview,
+ * all 8 monster traits (incl. triple_hit, thorns, armor_pierce), Hero Rank perks,
  * exact ATK/DEF threshold hints, Holy Water scaling, and Boss battle transcripts.
  */
 
 import {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
+  DIFFICULTY_DEFS,
+  DIFFICULTY_LIST,
   HERO_CLASSES,
   HERO_CLASS_LIST,
   HERO_RANKS,
   computeHeroLevel,
   computeHeroRank,
+  getDifficultyDef,
+  getEffectiveClassNumbers,
+  getEffectiveMonster,
+  getEffectiveRankPostKillHeal,
   getEquipTier,
   getHeroClassDef,
   getHeroRankDef,
   getNextHeroRankProgress,
+  isValidDifficulty,
   isValidHeroClass,
+  mapEquipTierToRank,
   type BossBattleStep,
   type BossBattleStepKind,
   type BossBattleTranscript,
   type CombatPreview,
   type CombatSeverity,
+  type DifficultyDef,
+  type DifficultyMode,
   type HeroClassDef,
   type HeroClassId,
   type HeroProgressionStats,
@@ -32,22 +44,33 @@ import {
 } from './types';
 
 export {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
+  DIFFICULTY_DEFS,
+  DIFFICULTY_LIST,
   HERO_CLASSES,
   HERO_CLASS_LIST,
   HERO_RANKS,
   computeHeroLevel,
   computeHeroRank,
+  getDifficultyDef,
+  getEffectiveClassNumbers,
+  getEffectiveMonster,
+  getEffectiveRankPostKillHeal,
   getEquipTier,
   getHeroClassDef,
   getHeroRankDef,
   getNextHeroRankProgress,
+  isValidDifficulty,
   isValidHeroClass,
+  mapEquipTierToRank,
 };
 export type {
   BossBattleStep,
   BossBattleStepKind,
   BossBattleTranscript,
+  DifficultyDef,
+  DifficultyMode,
   HeroClassDef,
   HeroClassId,
   HeroProgressionStats,
@@ -63,6 +86,7 @@ export type CombatPlayerStats = Pick<
   Partial<Pick<PlayerStats, 'heroClass' | 'sword' | 'shield'>>;
 
 const DEFAULT_VAMPIRE_RATE = 0.25;
+const DEFAULT_THORNS_RATE = 0.2;
 
 interface CoreDamageEval {
   cannotBreakDef: boolean;
@@ -71,12 +95,14 @@ interface CoreDamageEval {
   appliedBonusDmg: number;
   appliedPhysReduce: number;
   magicMitigated: number;
+  isArmorPierce: boolean;
   playerDmgPerHit: number;
   firstHitDamage: number;
   hasFirstHitBurst: boolean;
   monsterDmgPerHit: number;
   rounds: number;
   monsterHits: number;
+  thornsDamage: number;
   damage: number;
 }
 
@@ -128,22 +154,35 @@ function evaluateCoreCombat(
   vampireDrain: number,
   hasCrossBonus: boolean,
   hasFirstStrike: boolean,
-  hasDoubleHit: boolean,
+  hitMultiplier: number,
   hasMagic: boolean,
-  monster: MonsterDef,
+  hasArmorPierce: boolean,
+  thornsRate: number,
+  effMonster: MonsterDef,
 ): CoreDamageEval {
   const heroRank = computeHeroRank({ atk, def, sword, shield });
   const rankDef = HERO_RANKS[heroRank];
-  const basePlayerDmg = Math.max(0, atk - monster.def);
+  const basePlayerDmg = Math.max(0, atk - effMonster.def);
 
+  const isArmorPierce = !hasMagic && hasArmorPierce;
   const magicMitigated =
     hasMagic && cls.magicDefRatio > 0 ? Math.floor(def * cls.magicDefRatio) : 0;
   const appliedPhysReduce = hasMagic
     ? 0
     : rankDef.physDmgReduce + cls.extraPhysReduce;
-  const monsterDmgPerHit = hasMagic
-    ? Math.max(0, monster.atk - magicMitigated)
-    : Math.max(0, monster.atk - def - appliedPhysReduce);
+
+  let monsterDmgPerHit: number;
+  if (hasMagic) {
+    monsterDmgPerHit = Math.max(0, effMonster.atk - magicMitigated);
+  } else if (isArmorPierce) {
+    const effectiveDef = Math.floor(def * 0.5);
+    monsterDmgPerHit = Math.max(
+      0,
+      effMonster.atk - effectiveDef - appliedPhysReduce,
+    );
+  } else {
+    monsterDmgPerHit = Math.max(0, effMonster.atk - def - appliedPhysReduce);
+  }
 
   if (basePlayerDmg <= 0) {
     return {
@@ -153,12 +192,14 @@ function evaluateCoreCombat(
       appliedBonusDmg: 0,
       appliedPhysReduce,
       magicMitigated,
+      isArmorPierce,
       playerDmgPerHit: 0,
       firstHitDamage: 0,
       hasFirstHitBurst: false,
       monsterDmgPerHit,
       rounds: Infinity,
       monsterHits: Infinity,
+      thornsDamage: 0,
       damage: Infinity,
     };
   }
@@ -169,15 +210,22 @@ function evaluateCoreCombat(
   const firstHitDamage = computeFirstHitDamage(playerDmgPerHit, cls.firstHitMult);
   const hasFirstHitBurst = firstHitDamage > playerDmgPerHit;
   const rounds = computeRoundsForDamage(
-    monster.hp,
+    effMonster.hp,
     playerDmgPerHit,
     firstHitDamage,
   );
   const baseHits =
     rounds === 0 ? 0 : hasFirstStrike ? rounds : Math.max(0, rounds - 1);
-  const monsterHits = hasDoubleHit ? baseHits * 2 : baseHits;
+  const monsterHits = baseHits * hitMultiplier;
   const turnDamage = monsterHits * monsterDmgPerHit;
-  const damage = vampireDrain + turnDamage;
+
+  const thornsDamage =
+    rounds > 0 && thornsRate > 0
+      ? Math.ceil(firstHitDamage * thornsRate) +
+        (rounds - 1) * Math.ceil(playerDmgPerHit * thornsRate)
+      : 0;
+
+  const damage = vampireDrain + turnDamage + thornsDamage;
 
   return {
     cannotBreakDef: false,
@@ -186,36 +234,53 @@ function evaluateCoreCombat(
     appliedBonusDmg,
     appliedPhysReduce,
     magicMitigated,
+    isArmorPierce,
     playerDmgPerHit,
     firstHitDamage,
     hasFirstHitBurst,
     monsterDmgPerHit,
     rounds,
     monsterHits,
+    thornsDamage,
     damage,
   };
 }
 
 /**
- * Computes exact deterministic combat outcome, Hero Class + Hero Rank perks,
- * and exact ATK/DEF threshold hints.
+ * Computes exact deterministic combat outcome across all 3 Hero Classes,
+ * 2 DifficultyModes ('classic' default / 'casual'), all 8 monster traits,
+ * 6-stage Hero Rank perks, and exact ATK/DEF threshold hints.
  */
 export function calculateCombatPreview(
   player: CombatPlayerStats,
   monster: MonsterDef,
+  difficulty: DifficultyMode = DEFAULT_DIFFICULTY,
 ): CombatPreview {
-  const cls = getHeroClassDef(player.heroClass);
-  const hasFirstStrike = monster.traits.includes('first_strike');
-  const hasDoubleHit = monster.traits.includes('double_hit');
-  const hasMagic = monster.traits.includes('magic');
-  const hasVampire = monster.traits.includes('vampire');
+  const diff: DifficultyMode = isValidDifficulty(difficulty)
+    ? difficulty
+    : DEFAULT_DIFFICULTY;
+  const cls = getEffectiveClassNumbers(player.heroClass, diff);
+  const effMonster = getEffectiveMonster(monster, diff);
+
+  const hasFirstStrike = effMonster.traits.includes('first_strike');
+  const hasDoubleHit = effMonster.traits.includes('double_hit');
+  const hasTripleHit = effMonster.traits.includes('triple_hit');
+  const hasMagic = effMonster.traits.includes('magic');
+  const hasVampire = effMonster.traits.includes('vampire');
+  const hasThorns = effMonster.traits.includes('thorns');
+  const hasArmorPierce = effMonster.traits.includes('armor_pierce');
+
+  const hitMultiplier = hasTripleHit ? 3 : hasDoubleHit ? 2 : 1;
+  const thornsRate = hasThorns
+    ? (effMonster.thornsRate ?? DEFAULT_THORNS_RATE)
+    : 0;
 
   const hasCrossBonus =
     Boolean(player.hasSilverCross) &&
-    (monster.tags.includes('undead') || monster.tags.includes('demon'));
+    (effMonster.tags.includes('undead') || effMonster.tags.includes('demon'));
 
   const vampireRate = hasVampire
-    ? (monster.vampireRate ?? DEFAULT_VAMPIRE_RATE)
+    ? (effMonster.vampireRate ?? DEFAULT_VAMPIRE_RATE)
     : 0;
   const vampireDrain =
     hasVampire && player.hp > 0 ? Math.floor(player.hp * vampireRate) : 0;
@@ -229,9 +294,11 @@ export function calculateCombatPreview(
     vampireDrain,
     hasCrossBonus,
     hasFirstStrike,
-    hasDoubleHit,
+    hitMultiplier,
     hasMagic,
-    monster,
+    hasArmorPierce,
+    thornsRate,
+    effMonster,
   );
   const rankDef = HERO_RANKS[core.heroRank];
 
@@ -244,12 +311,15 @@ export function calculateCombatPreview(
       monsterDmgPerHit: core.monsterDmgPerHit,
       monsterHits: Infinity,
       vampireDrain,
+      thornsDamage: 0,
+      isArmorPierce: core.isArmorPierce,
       cannotBreakDef: true,
-      needAtkToBreak: Math.max(1, monster.def - player.atk + 1),
+      needAtkToBreak: Math.max(1, effMonster.def - player.atk + 1),
       needHpToSurvive: Infinity,
       severity: 'fatal',
       nextAtkThreshold: null,
       nextDefThreshold: null,
+      difficulty: diff,
       heroClass: cls.id,
       heroRank: core.heroRank,
       hasCrossBonus,
@@ -266,12 +336,11 @@ export function calculateCombatPreview(
 
   const canWin = player.hp > core.damage;
   const needHpToSurvive = canWin ? 0 : Math.max(1, core.damage - player.hp + 1);
-  const rankHeal = canWin
-    ? Math.round(rankDef.postKillHeal * cls.postKillHealMult)
-    : 0;
+  const baseRankHeal = getEffectiveRankPostKillHeal(core.heroRank, diff);
+  const rankHeal = canWin ? Math.round(baseRankHeal * cls.postKillHealMult) : 0;
   const killLeechHeal =
     canWin && cls.killLeechRate > 0
-      ? Math.round(monster.hp * cls.killLeechRate)
+      ? Math.round(effMonster.hp * cls.killLeechRate)
       : 0;
   const postKillHeal = canWin ? rankHeal + killLeechHeal : 0;
   const netDamage = core.damage - postKillHeal;
@@ -290,11 +359,15 @@ export function calculateCombatPreview(
   }
 
   // Next ATK threshold: minimum extra ATK to reduce rounds by >= 1 and save HP,
-  // accounting accurately for firstHitMult, flatBonusDmg, Silver Cross, and crossed rank boundaries.
+  // accounting accurately for firstHitMult, thorns, flatBonusDmg, Silver Cross,
+  // and any crossed Hero Rank boundary.
   let nextAtkThreshold: CombatPreview['nextAtkThreshold'] = null;
-  if (core.rounds > 1 && core.monsterDmgPerHit > 0) {
+  if (
+    core.rounds > 1 &&
+    (core.monsterDmgPerHit > 0 || (thornsRate > 0 && core.thornsDamage > 0))
+  ) {
     const minNewDmgPerHit = findMinDmgPerHitForRounds(
-      monster.hp,
+      effMonster.hp,
       core.rounds - 1,
       cls.firstHitMult,
     );
@@ -307,7 +380,7 @@ export function calculateCombatPreview(
     const newBaseDmgCurrent = hasCrossBonus
       ? Math.ceil(neededScaledBaseCurrent / 2)
       : neededScaledBaseCurrent;
-    const sameRankDelta = monster.def + newBaseDmgCurrent - player.atk;
+    const sameRankDelta = effMonster.def + newBaseDmgCurrent - player.atk;
     if (sameRankDelta >= 1) {
       candidateDeltas.add(sameRankDelta);
     }
@@ -324,7 +397,7 @@ export function calculateCombatPreview(
         : neededScaledForRank;
       const minAtkForRank = Math.max(
         nextRank.requiredPower - player.def,
-        monster.def + baseForRank,
+        effMonster.def + baseForRank,
       );
       const deltaForRank = minAtkForRank - player.atk;
       if (deltaForRank >= 1) {
@@ -345,9 +418,11 @@ export function calculateCombatPreview(
         vampireDrain,
         hasCrossBonus,
         hasFirstStrike,
-        hasDoubleHit,
+        hitMultiplier,
         hasMagic,
-        monster,
+        hasArmorPierce,
+        thornsRate,
+        effMonster,
       );
       const savedHp = core.damage - sim.damage;
       if (sim.rounds < core.rounds && savedHp > 0 && delta < bestNeedAtk) {
@@ -362,12 +437,12 @@ export function calculateCombatPreview(
   }
 
   // Next DEF threshold:
-  // - Non-magic monsters: exact HP saved by +1 DEF
-  // - Magic monsters when class has magicDefRatio > 0 (e.g. Arcanist 0.5):
-  //   smallest d >= 1 increasing floor((def + d) * magicDefRatio) and its exact savedHp
+  // - Standard non-magic monsters: exact HP saved by +1 DEF
+  // - armor_pierce monsters: smallest d in {1, 2} that saves > 0 HP (since floor(def * 0.5) steps every 2 DEF, or +1 at odd DEF / rank boundary)
+  // - magic monsters when class has magicDefRatio > 0 (Arcanist): smallest d >= 1 increasing floor((def + d) * magicDefRatio)
   let nextDefThreshold: CombatPreview['nextDefThreshold'] = null;
   if (core.monsterDmgPerHit > 0 && core.monsterHits > 0) {
-    if (!hasMagic) {
+    if (!hasMagic && !core.isArmorPierce) {
       const simDef = evaluateCoreCombat(
         player.atk,
         player.def + 1,
@@ -377,9 +452,11 @@ export function calculateCombatPreview(
         vampireDrain,
         hasCrossBonus,
         hasFirstStrike,
-        hasDoubleHit,
+        hitMultiplier,
         hasMagic,
-        monster,
+        hasArmorPierce,
+        thornsRate,
+        effMonster,
       );
       const savedHp = core.damage - simDef.damage;
       if (savedHp > 0) {
@@ -388,7 +465,33 @@ export function calculateCombatPreview(
           savedHp,
         };
       }
-    } else if (cls.magicDefRatio > 0) {
+    } else if (core.isArmorPierce) {
+      for (const d of [1, 2]) {
+        const simDef = evaluateCoreCombat(
+          player.atk,
+          player.def + d,
+          player.sword,
+          player.shield,
+          cls,
+          vampireDrain,
+          hasCrossBonus,
+          hasFirstStrike,
+          hitMultiplier,
+          hasMagic,
+          hasArmorPierce,
+          thornsRate,
+          effMonster,
+        );
+        const savedHp = core.damage - simDef.damage;
+        if (savedHp > 0) {
+          nextDefThreshold = {
+            needDef: d,
+            savedHp,
+          };
+          break;
+        }
+      }
+    } else if (hasMagic && cls.magicDefRatio > 0) {
       const targetMitigated = core.magicMitigated + 1;
       let d = Math.max(
         1,
@@ -414,9 +517,11 @@ export function calculateCombatPreview(
         vampireDrain,
         hasCrossBonus,
         hasFirstStrike,
-        hasDoubleHit,
+        hitMultiplier,
         hasMagic,
-        monster,
+        hasArmorPierce,
+        thornsRate,
+        effMonster,
       );
       const savedHp = core.damage - simDef.damage;
       if (savedHp > 0) {
@@ -436,12 +541,15 @@ export function calculateCombatPreview(
     monsterDmgPerHit: core.monsterDmgPerHit,
     monsterHits: core.monsterHits,
     vampireDrain,
+    thornsDamage: core.thornsDamage,
+    isArmorPierce: core.isArmorPierce,
     cannotBreakDef: false,
     needAtkToBreak: 0,
     needHpToSurvive,
     severity,
     nextAtkThreshold,
     nextDefThreshold,
+    difficulty: diff,
     heroClass: cls.id,
     heroRank: core.heroRank,
     hasCrossBonus,
@@ -458,30 +566,46 @@ export function calculateCombatPreview(
 
 /**
  * Builds an exact turn-by-turn battle transcript for Boss cinema playback and verification.
- * Satisfies exact single-HP arithmetic equivalence with `calculateCombatPreview`:
+ * Accounts for all 8 monster traits (vampire, first_strike, double_hit, triple_hit,
+ * magic, armor_pierce, thorns) and DifficultyMode scaling, satisfying exact single-HP
+ * equivalence with `calculateCombatPreview`:
  *   - `finalHeroHpBeforeHeal === player.hp - preview.damage` (when finite)
  *   - `finalHeroHp === player.hp - preview.damage + preview.postKillHeal` (when canWin)
- *   - last hero finisher brings `bossHpAfter === 0` (when canWin & monster.hp > 0)
+ *   - last hero finisher brings `bossHpAfter === 0` (when canWin & effMonster.hp > 0)
  */
 export function buildBossBattleTranscript(
   player: CombatPlayerStats,
   monster: MonsterDef,
+  difficulty: DifficultyMode = DEFAULT_DIFFICULTY,
 ): BossBattleTranscript {
-  const preview = calculateCombatPreview(player, monster);
-  const cls = getHeroClassDef(player.heroClass);
-  const rankDef = HERO_RANKS[preview.heroRank];
-  const hasFirstStrike = monster.traits.includes('first_strike');
-  const hasDoubleHit = monster.traits.includes('double_hit');
-  const hasMagic = monster.traits.includes('magic');
+  const diff: DifficultyMode = isValidDifficulty(difficulty)
+    ? difficulty
+    : DEFAULT_DIFFICULTY;
+  const effMonster = getEffectiveMonster(monster, diff);
+  const preview = calculateCombatPreview(player, monster, diff);
+  const cls = getEffectiveClassNumbers(player.heroClass, diff);
 
+  const hasFirstStrike = effMonster.traits.includes('first_strike');
+  const hasDoubleHit = effMonster.traits.includes('double_hit');
+  const hasTripleHit = effMonster.traits.includes('triple_hit');
+  const hasMagic = effMonster.traits.includes('magic');
+  const hasArmorPierce = !hasMagic && effMonster.traits.includes('armor_pierce');
+  const hasThorns = effMonster.traits.includes('thorns');
+
+  const hitCount = hasTripleHit ? 3 : hasDoubleHit ? 2 : 1;
+  const thornsRate = hasThorns
+    ? (effMonster.thornsRate ?? DEFAULT_THORNS_RATE)
+    : 0;
+
+  const baseRankHeal = getEffectiveRankPostKillHeal(preview.heroRank, diff);
   const rankHeal = preview.canWin
-    ? Math.round(rankDef.postKillHeal * cls.postKillHealMult)
+    ? Math.round(baseRankHeal * cls.postKillHealMult)
     : 0;
   const killLeechHeal = preview.killLeechHeal;
   const postKillHeal = preview.postKillHeal;
 
   let heroHp = player.hp;
-  let bossHp = Math.max(0, monster.hp);
+  let bossHp = Math.max(0, effMonster.hp);
   const steps: BossBattleStep[] = [];
   let stepIndex = 0;
 
@@ -504,7 +628,6 @@ export function buildBossBattleTranscript(
 
   if (!preview.cannotBreakDef && preview.rounds > 0) {
     const doBossStrike = (round: number, isFirstStrike: boolean): void => {
-      const hitCount = hasDoubleHit ? 2 : 1;
       const bossDmg = preview.monsterDmgPerHit * hitCount;
       heroHp -= bossDmg;
       pushStep({
@@ -515,9 +638,11 @@ export function buildBossBattleTranscript(
         heroHpAfter: heroHp,
         bossHpAfter: bossHp,
         isFirstStrike: isFirstStrike || undefined,
-        isDoubleHit: hasDoubleHit || undefined,
+        isDoubleHit: (!hasTripleHit && hasDoubleHit) || undefined,
+        isTripleHit: hasTripleHit || undefined,
         hitCount,
         isMagic: hasMagic || undefined,
+        isArmorPierce: hasArmorPierce || undefined,
         magicMitigated:
           hasMagic && preview.magicMitigated > 0
             ? preview.magicMitigated
@@ -530,12 +655,16 @@ export function buildBossBattleTranscript(
       const heroDmg =
         round === 1 ? preview.firstHitDamage : preview.playerDmgPerHit;
       bossHp = Math.max(0, bossHp - heroDmg);
-      const isFinisher = bossHp === 0;
+      const thornsRecoil =
+        hasThorns && thornsRate > 0 ? Math.ceil(heroDmg * thornsRate) : 0;
+      heroHp -= thornsRecoil;
+      const isFinisher = bossHp === 0 && (preview.canWin || heroHp > 0);
       pushStep({
         round,
         actor: 'hero',
         kind: 'hero_strike',
         damage: heroDmg,
+        thornsRecoil: thornsRecoil > 0 ? thornsRecoil : undefined,
         heroHpAfter: heroHp,
         bossHpAfter: bossHp,
         isFirstHitBurst: isFirstHit || undefined,
@@ -550,8 +679,10 @@ export function buildBossBattleTranscript(
         doBossStrike(r, true);
         if (!preview.canWin && heroHp <= 0) break;
         doHeroStrike(r);
+        if (!preview.canWin && heroHp <= 0) break;
       } else {
         doHeroStrike(r);
+        if (!preview.canWin && heroHp <= 0) break;
         if (r < preview.rounds) {
           doBossStrike(r, false);
           if (!preview.canWin && heroHp <= 0) break;
@@ -568,14 +699,16 @@ export function buildBossBattleTranscript(
     : finalHeroHpBeforeHeal;
 
   return {
-    monsterId: monster.id,
-    monsterName: monster.name,
+    monsterId: effMonster.id,
+    monsterName: effMonster.name,
+    difficulty: diff,
     heroClass: cls.id,
     heroRank: preview.heroRank,
     canWin: preview.canWin,
     initialHeroHp: player.hp,
-    initialBossHp: Math.max(0, monster.hp),
+    initialBossHp: Math.max(0, effMonster.hp),
     vampireDrain: preview.vampireDrain,
+    thornsDamage: preview.thornsDamage,
     rounds: preview.rounds,
     totalDamage: preview.damage,
     finalHeroHpBeforeHeal,
@@ -613,10 +746,10 @@ export function getCombatBlockedReason(
 }
 
 /**
- * Computes Holy Water heal amount: max(600, (atk + def) * 6).
+ * Computes Holy Water heal amount: max(600, (atk + def) * 5).
  */
 export function calculateHolyWaterHeal(
   player: Pick<PlayerStats, 'atk' | 'def'>,
 ): number {
-  return Math.max(600, (player.atk + player.def) * 6);
+  return Math.max(600, (player.atk + player.def) * 5);
 }

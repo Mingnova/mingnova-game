@@ -18,11 +18,13 @@ import {
   DEFAULT_HERO_CLASS,
   GRID_SIZE,
   HERO_RANKS,
+  getEffectiveMonster,
   type ActTheme,
   type BaseTileType,
   type CombatPreview,
   type CombatSeverity,
   type Direction,
+  type FloorData,
   type GameEvent,
   type GameState,
   type GridPos,
@@ -31,15 +33,29 @@ import {
   type MonsterDef,
   type MonsterId,
   type VisualFeedback,
+  type WarpTargetPreview,
 } from '../core/types';
 import {
   ACT_PALETTES,
   SpriteAtlas,
   defaultSpriteAtlas,
+  type BiomeParticleStyle,
 } from './pixelSprites';
 
 /** Default logical pixels per tile: 96 = 16*6 = 24*4 (exact LCM of 16x16 & 24x24 sprites => 1056x1056 crisp canvas). */
 export const DEFAULT_TILE_SIZE = 96;
+
+/** Number of tiles visible across the zoomed follow-camera viewport (11x11 window inside 17x17 dungeon). */
+export const VIEWPORT_TILES = 11;
+
+/** Camera view mode: zoomed 11x11 hero-follow window or full 17x17 floor overview. */
+export type ViewMode = 'follow' | 'overview';
+
+/** Accepts either a full engine `WarpTargetPreview`, a bare `GridPos` (with optional `valid`), or `null` to clear. */
+export type WarpPreviewInput =
+  | WarpTargetPreview
+  | (GridPos & { valid?: boolean; reason?: string })
+  | null;
 
 export type CombatPreviewResolver = (
   monsterId: MonsterId,
@@ -47,13 +63,15 @@ export type CombatPreviewResolver = (
 ) => CombatPreview | null;
 
 export interface CanvasRendererOptions {
-  /** Logical pixels per tile (default 96 => 1056x1056 logical canvas: exact 6x of 16x16 & exact 4x of 24x24). */
+  /** Logical pixels per tile in follow mode (default 96 => 1056x1056 logical canvas for 11x11 viewport). */
   tileSize?: number;
+  /** Initial camera view mode (default 'follow'). */
+  viewMode?: ViewMode;
   /** Whether to show live monster damage badges (default true). */
   showDamageBadges?: boolean;
   /** Custom SpriteAtlas instance (defaults to shared defaultSpriteAtlas). */
   atlas?: SpriteAtlas;
-  /** Optional monster dictionary for built-in combat preview computation. */
+  /** Optional monster dictionary for built-in combat preview & aura hazard computation. */
   monsters?: Partial<Record<MonsterId, MonsterDef>>;
   /** Optional custom resolver (e.g. `(id) => engine.getCombatPreview(id)`). */
   getCombatPreview?: CombatPreviewResolver;
@@ -208,6 +226,17 @@ const SOLID_SHADOW_CASTERS = new Set<BaseTileType>([
   'door_blue',
   'door_red',
   'door_special',
+  'door_gate',
+]);
+
+const WALKABLE_STEP_TILES = new Set<BaseTileType>([
+  'floor',
+  'plate',
+  'plate_active',
+  'terrain_frost',
+  'terrain_lava',
+  'stairs_up',
+  'stairs_down',
 ]);
 
 function now(): number {
@@ -1094,6 +1123,7 @@ export class CanvasRenderer {
   private tileSize: number;
   private dpr: number = 1;
   private showDamageBadges: boolean;
+  private viewMode: ViewMode = 'follow';
 
   private state: GameState | null = null;
   private monsters: Partial<Record<MonsterId, MonsterDef>> | null = null;
@@ -1101,6 +1131,17 @@ export class CanvasRenderer {
   private hoverTile: GridPos | null = null;
   private heroRankOverride: HeroRank | null = null;
   private heroClass: HeroClassId = DEFAULT_HERO_CLASS;
+  private warpPreview: {
+    to: GridPos;
+    from?: GridPos;
+    valid?: boolean;
+    reason?: string;
+  } | null = null;
+
+  // Smooth 11x11 follow-camera position in world tile units, clamped to [0, GRID_SIZE - VIEWPORT_TILES]
+  private cameraX: number = 0;
+  private cameraY: number = 0;
+  private cameraInitialized: boolean = false;
 
   private rafId: number | null = null;
   private running: boolean = false;
@@ -1134,6 +1175,7 @@ export class CanvasRenderer {
     this.ctx = ctx;
     this.atlas = options.atlas ?? defaultSpriteAtlas;
     this.tileSize = options.tileSize ?? DEFAULT_TILE_SIZE;
+    this.viewMode = options.viewMode ?? 'follow';
     this.showDamageBadges = options.showDamageBadges ?? true;
     this.monsters = options.monsters ?? null;
     this.previewResolver = options.getCombatPreview ?? null;
@@ -1153,25 +1195,29 @@ export class CanvasRenderer {
       return seed / 0xffffffff;
     };
     this.embers = [];
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 20; i++) {
       this.embers.push({
         x: rand(),
         y: rand(),
-        speedY: 0.014 + rand() * 0.022,
+        speedY: 0.015 + rand() * 0.024,
         driftPhase: rand() * Math.PI * 2,
-        driftAmp: 0.008 + rand() * 0.012,
-        size: rand() > 0.65 ? 2 : 1.5,
-        alpha: 0.25 + rand() * 0.4,
+        driftAmp: 0.008 + rand() * 0.014,
+        size: rand() > 0.62 ? 2.2 : 1.5,
+        alpha: 0.28 + rand() * 0.42,
       });
     }
   }
 
-  /** Configure logical tile size and crisp DPR backing buffer (caps DPR=1 when tileSize >= 96). */
+  /**
+   * Configure logical tile size and crisp DPR backing buffer.
+   * Logical canvas size = tileSize * VIEWPORT_TILES (96 * 11 = 1056x1056),
+   * giving exact 6x scaling for 16x16 tiles and 4x for 24x24 sprites in follow mode!
+   */
   public resize(tileSize?: number): void {
     if (tileSize !== undefined && tileSize > 0) {
       this.tileSize = Math.round(tileSize);
     }
-    const logicalSize = this.tileSize * GRID_SIZE;
+    const logicalSize = this.tileSize * VIEWPORT_TILES;
     const rawDpr =
       typeof window !== 'undefined'
         ? Math.min(2, Math.max(1, window.devicePixelRatio || 1))
@@ -1193,7 +1239,134 @@ export class CanvasRenderer {
   }
 
   public getLogicalSize(): number {
-    return this.tileSize * GRID_SIZE;
+    return this.tileSize * VIEWPORT_TILES;
+  }
+
+  /** Set camera mode: 'follow' (11x11 zoomed smooth follow) or 'overview' (full 17x17 dungeon). */
+  public setViewMode(mode: ViewMode): void {
+    this.viewMode = mode;
+    if (mode === 'follow' && this.state) {
+      this.snapCameraToHero(this.state.playerPos);
+    }
+  }
+
+  public getViewMode(): ViewMode {
+    return this.viewMode;
+  }
+
+  public toggleViewMode(): ViewMode {
+    const next: ViewMode = this.viewMode === 'follow' ? 'overview' : 'follow';
+    this.setViewMode(next);
+    return next;
+  }
+
+  /** Set or clear the Symmetric Warp Feather preview target reticle on the dungeon grid. */
+  public setWarpPreview(preview: WarpPreviewInput): void {
+    if (!preview) {
+      this.warpPreview = null;
+      return;
+    }
+    if ('to' in preview) {
+      this.warpPreview = {
+        to: { x: preview.to.x, y: preview.to.y },
+        from: { x: preview.from.x, y: preview.from.y },
+        valid: preview.valid,
+        reason: preview.reason,
+      };
+    } else {
+      this.warpPreview = {
+        to: { x: preview.x, y: preview.y },
+        valid: preview.valid,
+        reason: preview.reason,
+      };
+    }
+  }
+
+  public getWarpPreview(): { to: GridPos; valid?: boolean } | null {
+    return this.warpPreview
+      ? { to: { ...this.warpPreview.to }, valid: this.warpPreview.valid }
+      : null;
+  }
+
+  private computeTargetCamera(heroPos: GridPos): { x: number; y: number } {
+    const maxCam = Math.max(0, GRID_SIZE - VIEWPORT_TILES);
+    const half = (VIEWPORT_TILES - 1) * 0.5;
+    return {
+      x: Math.max(0, Math.min(maxCam, heroPos.x - half)),
+      y: Math.max(0, Math.min(maxCam, heroPos.y - half)),
+    };
+  }
+
+  private snapCameraToHero(heroPos: GridPos): void {
+    const target = this.computeTargetCamera(heroPos);
+    this.cameraX = target.x;
+    this.cameraY = target.y;
+    this.cameraInitialized = true;
+  }
+
+  private getMinimapRect(canvasSize: number): {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    cell: number;
+    pad: number;
+    captionH: number;
+  } {
+    const margin = Math.max(10, Math.round(canvasSize * 0.013));
+    if (this.viewMode === 'overview') {
+      // Compact non-intrusive pill tucked over top-right outer wall border
+      const w = Math.max(88, Math.round(canvasSize * 0.165));
+      const h = Math.max(24, Math.round(canvasSize * 0.042));
+      return {
+        x: canvasSize - w - margin,
+        y: margin,
+        w,
+        h,
+        cell: 0,
+        pad: 0,
+        captionH: 0,
+      };
+    }
+    const cell = Math.max(7, Math.round(canvasSize * 0.0105));
+    const pad = Math.max(6, Math.round(canvasSize * 0.0075));
+    const captionH = Math.max(16, Math.round(canvasSize * 0.022));
+    const gridPx = GRID_SIZE * cell;
+    const w = gridPx + pad * 2;
+    const h = gridPx + pad * 2 + captionH;
+    return {
+      x: canvasSize - w - margin,
+      y: margin,
+      w,
+      h,
+      cell,
+      pad,
+      captionH,
+    };
+  }
+
+  /**
+   * Returns true if the given viewport client coordinate lands inside the interactive
+   * top-right minimap (in follow mode) or top-right view-return badge (in overview mode).
+   */
+  public isPointInMinimap(clientX: number, clientY: number): boolean {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const relX = clientX - rect.left;
+    const relY = clientY - rect.top;
+    if (relX < 0 || relY < 0 || relX >= rect.width || relY >= rect.height) {
+      return false;
+    }
+    const canvasSize = this.getLogicalSize();
+    const lx = (relX / rect.width) * canvasSize;
+    const ly = (relY / rect.height) * canvasSize;
+    const box = this.getMinimapRect(canvasSize);
+    return (
+      lx >= box.x &&
+      lx <= box.x + box.w &&
+      ly >= box.y &&
+      ly <= box.y + box.h
+    );
   }
 
   public setMonsters(monsters: Partial<Record<MonsterId, MonsterDef>>): void {
@@ -1246,7 +1419,8 @@ export class CanvasRenderer {
 
   /**
    * Maps viewport pointer/touch coordinates (e.g. MouseEvent.clientX/clientY)
-   * onto 11x11 dungeon grid coordinates `{ x, y }`, or `null` if outside bounds.
+   * onto 17x17 dungeon grid coordinates `{ x, y }`, accurately accounting for
+   * both 'follow' camera offset and 'overview' 17x17 scaling.
    */
   public canvasPointToGrid(clientX: number, clientY: number): GridPos | null {
     const rect = this.canvas.getBoundingClientRect();
@@ -1256,8 +1430,19 @@ export class CanvasRenderer {
     if (relX < 0 || relY < 0 || relX >= rect.width || relY >= rect.height) {
       return null;
     }
-    const gx = Math.floor((relX / rect.width) * GRID_SIZE);
-    const gy = Math.floor((relY / rect.height) * GRID_SIZE);
+    const u = relX / rect.width;
+    const v = relY / rect.height;
+
+    let gx: number;
+    let gy: number;
+    if (this.viewMode === 'overview') {
+      gx = Math.floor(u * GRID_SIZE);
+      gy = Math.floor(v * GRID_SIZE);
+    } else {
+      gx = Math.floor(this.cameraX + u * VIEWPORT_TILES);
+      gy = Math.floor(this.cameraY + v * VIEWPORT_TILES);
+    }
+
     if (gx < 0 || gy < 0 || gx >= GRID_SIZE || gy >= GRID_SIZE) {
       return null;
     }
@@ -1277,11 +1462,16 @@ export class CanvasRenderer {
     const floorData = state.floors[state.floor];
     const theme: ActTheme = floorData?.theme ?? 'act1';
 
+    if (!this.cameraInitialized) {
+      this.snapCameraToHero(state.playerPos);
+    }
+
     if (this.lastFloorRendered !== null && this.lastFloorRendered !== state.floor) {
       // Snap cleanly on floor transition + trigger atmospheric floor fade
       this.glide = null;
       this.afterimages = [];
       this.floorFadeStart = t;
+      this.snapCameraToHero(state.playerPos);
     } else if (this.lastHeroPos) {
       const dist =
         Math.abs(state.playerPos.x - this.lastHeroPos.x) +
@@ -1309,6 +1499,10 @@ export class CanvasRenderer {
         );
       } else if (dist > 1) {
         this.glide = null;
+        // Large jump (warp feather, undo, or load): snap camera smoothly if far off-screen
+        if (dist > 5) {
+          this.snapCameraToHero(state.playerPos);
+        }
       }
     }
 
@@ -1709,6 +1903,113 @@ export class CanvasRenderer {
     }
   }
 
+  /** Shadow Bomb detonation VFX: dark-violet & molten-orange shockwave + smoke/ember burst. */
+  public triggerBombExplosion(x: number, y: number): void {
+    const t = now();
+    const s = this.getScale();
+    this.triggerHitFlash(x, y, 220, '#ff8c38');
+    this.shockwaves.push({
+      x,
+      y,
+      color: '#ff6e24',
+      startRadius: this.tileSize * 0.14,
+      endRadius: this.tileSize * 1.75,
+      lineWidth: 4.2 * s,
+      startTime: t,
+      durationMs: 480,
+    });
+    this.shockwaves.push({
+      x,
+      y,
+      color: '#a855f7',
+      startRadius: this.tileSize * 0.1,
+      endRadius: this.tileSize * 1.25,
+      lineWidth: 3 * s,
+      startTime: t,
+      durationMs: 420,
+      delayMs: 65,
+    });
+    this.spawnRadialBurst(x, y, '#ff7b24', 18, 125, 560, 'diamond');
+    this.spawnRadialBurst(x, y, '#9b5de5', 14, 95, 520, 'star');
+    this.spawnRadialBurst(x, y, '#3b2d4a', 12, 75, 480, 'square');
+    this.screenFlashes.push({
+      color: '#ff7b29',
+      maxAlpha: 0.18,
+      startTime: t,
+      durationMs: 240,
+    });
+    this.triggerShake(6.5, 220);
+  }
+
+  /** Symmetric Warp Feather VFX: twin iridescent cyan-violet mirror-sparkle pillars at origin & destination. */
+  public triggerWarpEffect(from: GridPos, to: GridPos): void {
+    const t = now();
+    const s = this.getScale();
+    for (const pt of [from, to]) {
+      this.ascensionPillars.push({
+        x: pt.x,
+        y: pt.y,
+        rank: 4,
+        color: pt === from ? '#a78bfa' : '#5ce8ff',
+        startTime: t,
+        durationMs: 560,
+      });
+      this.shockwaves.push({
+        x: pt.x,
+        y: pt.y,
+        color: pt === from ? '#a78bfa' : '#5ce8ff',
+        startRadius: this.tileSize * 0.15,
+        endRadius: this.tileSize * 1.35,
+        lineWidth: 3 * s,
+        startTime: t,
+        durationMs: 440,
+      });
+      this.spawnRadialBurst(pt.x, pt.y, '#5ce8ff', 12, 95, 480, 'star');
+      this.spawnRadialBurst(pt.x, pt.y, '#c084fc', 10, 80, 440, 'diamond');
+    }
+    this.screenFlashes.push({
+      color: '#80e5ff',
+      maxAlpha: 0.14,
+      startTime: t,
+      durationMs: 220,
+    });
+  }
+
+  /** Pressure plate VFX: golden-emerald ripple at plate + remote gate shatter sparks. */
+  public triggerPlateTriggered(platePos: GridPos, gatePositions: GridPos[]): void {
+    const t = now();
+    const s = this.getScale();
+    this.shockwaves.push({
+      x: platePos.x,
+      y: platePos.y,
+      color: '#34d399',
+      startRadius: this.tileSize * 0.15,
+      endRadius: this.tileSize * 1.25,
+      lineWidth: 3 * s,
+      startTime: t,
+      durationMs: 440,
+    });
+    this.spawnBurst(platePos.x, platePos.y, '#fde047', 10, 'star');
+
+    for (const gp of gatePositions) {
+      this.triggerHitFlash(gp.x, gp.y, 260, '#a7f3d0');
+      this.shockwaves.push({
+        x: gp.x,
+        y: gp.y,
+        color: '#34d399',
+        startRadius: this.tileSize * 0.12,
+        endRadius: this.tileSize * 1.35,
+        lineWidth: 3.2 * s,
+        startTime: t,
+        durationMs: 480,
+        delayMs: 70,
+      });
+      this.spawnBurst(gp.x, gp.y, '#34d399', 14, 'star');
+      this.spawnBurst(gp.x, gp.y, '#94a3b8', 10, 'square');
+    }
+    this.triggerShake(3.5, 160);
+  }
+
   public triggerVisualFeedback(fx: VisualFeedback): void {
     if (fx.floatingText) {
       this.addFloatingText(
@@ -1723,6 +2024,18 @@ export class CanvasRenderer {
     }
     if (fx.screenShake) {
       this.triggerShake(fx.screenShake.intensity, fx.screenShake.durationMs);
+    }
+    if (fx.bombExplosion) {
+      this.triggerBombExplosion(fx.bombExplosion.x, fx.bombExplosion.y);
+    }
+    if (fx.warpEffect) {
+      this.triggerWarpEffect(fx.warpEffect.from, fx.warpEffect.to);
+    }
+    if (fx.plateTriggered) {
+      this.triggerPlateTriggered(
+        fx.plateTriggered.platePos,
+        fx.plateTriggered.gatePositions
+      );
     }
     if (fx.specialFx) {
       if (fx.specialFx.type === 'rank_ascension') {
@@ -1746,7 +2059,7 @@ export class CanvasRenderer {
   /**
    * Automatically translates `GameEvent[]` from `GameEngine` into tiered VFX:
    * 6-rank slashes, cross flares, boss explosions, rank ascension pillars,
-   * level-up rings, pickup converge rings, particles, and camera shake.
+   * level-up rings, pickup converge rings, bomb/warp/plate/hazard VFX, particles, and camera shake.
    */
   public handleEvents(events: readonly GameEvent[], state?: GameState): void {
     const activeState = state ?? this.state;
@@ -1759,6 +2072,9 @@ export class CanvasRenderer {
     let hasExplicitFloatingText = false;
     let triggeredAscension = false;
     let triggeredLevelUp = false;
+    let triggeredBomb = false;
+    let triggeredWarp = false;
+    let triggeredPlate = false;
     let fxCombatRank: HeroRank | undefined;
     let fxCrossBonus = false;
 
@@ -1769,6 +2085,9 @@ export class CanvasRenderer {
         if (ev.fx.hasCrossBonus) fxCrossBonus = true;
         if (ev.fx.specialFx?.type === 'rank_ascension') triggeredAscension = true;
         if (ev.fx.specialFx?.type === 'level_up') triggeredLevelUp = true;
+        if (ev.fx.bombExplosion) triggeredBomb = true;
+        if (ev.fx.warpEffect) triggeredWarp = true;
+        if (ev.fx.plateTriggered) triggeredPlate = true;
         this.triggerVisualFeedback(ev.fx);
       }
     }
@@ -1858,6 +2177,23 @@ export class CanvasRenderer {
           this.triggerBump(facing, 100);
           break;
         }
+        case 'plate_triggered': {
+          if (!triggeredPlate) {
+            this.triggerPlateTriggered(ev.pos, ev.openedGates);
+          }
+          break;
+        }
+        case 'hazard_damage': {
+          const isFrost = ev.terrainDmg > 0 && ev.auraDmg === 0 && activeState?.floors[activeState.floor]?.grid[ev.pos.y]?.[ev.pos.x]?.tile === 'terrain_frost';
+          const flashCol = isFrost ? '#5ce1ff' : '#ff6b4a';
+          this.triggerHitFlash(ev.pos.x, ev.pos.y, 200, flashCol);
+          this.spawnBurst(ev.pos.x, ev.pos.y, flashCol, 10, 'diamond');
+          this.triggerShake(3.2, 130);
+          if (!hasExplicitFloatingText && ev.totalDmg > 0) {
+            this.addFloatingText(ev.pos.x, ev.pos.y, `-${ev.totalDmg}`, flashCol);
+          }
+          break;
+        }
         case 'secret_revealed': {
           this.triggerBump(facing, 120);
           this.triggerHitFlash(ev.pos.x, ev.pos.y, 210, '#ffe89e');
@@ -1881,7 +2217,9 @@ export class CanvasRenderer {
               ? '#60a5fa'
               : ev.doorType === 'door_red'
                 ? '#f87171'
-                : '#fbbf24';
+                : ev.doorType === 'door_gate'
+                  ? '#34d399'
+                  : '#fbbf24';
           this.spawnBurst(ev.pos.x, ev.pos.y, color, 8, 'diamond');
           break;
         }
@@ -1891,14 +2229,21 @@ export class CanvasRenderer {
             ev.itemId.startsWith('sword_') ||
             ev.itemId.startsWith('shield_') ||
             ev.itemId === 'silver_cross' ||
-            ev.itemId === 'holy_water';
-          const color = ev.itemId.includes('blue')
-            ? '#60a5fa'
-            : ev.itemId.includes('red') || ev.itemId.includes('potion')
-              ? '#f87171'
-              : ev.itemId === 'silver_cross'
-                ? '#e0f7ff'
-                : '#fde047';
+            ev.itemId === 'holy_water' ||
+            ev.itemId === 'charm_frost' ||
+            ev.itemId === 'charm_flame' ||
+            ev.itemId === 'bomb' ||
+            ev.itemId === 'warp_feather';
+          const color =
+            ev.itemId === 'charm_frost' || ev.itemId.includes('blue') || ev.itemId.includes('frost')
+              ? '#60d5ff'
+              : ev.itemId === 'charm_flame' || ev.itemId.includes('red') || ev.itemId.includes('potion') || ev.itemId.includes('molten')
+                ? '#f87171'
+                : ev.itemId === 'bomb' || ev.itemId === 'warp_feather'
+                  ? '#c084fc'
+                  : ev.itemId === 'silver_cross'
+                    ? '#e0f7ff'
+                    : '#fde047';
           if (isGemOrEquip) {
             this.triggerConvergeRing(ev.pos.x, ev.pos.y, color);
           }
@@ -1928,6 +2273,10 @@ export class CanvasRenderer {
             this.spawnBurst(heroPos.x, heroPos.y, '#fde047', 8, 'diamond');
           } else if (ev.itemId === 'pickaxe' && ev.pos) {
             this.spawnBurst(ev.pos.x, ev.pos.y, '#9aa5b5', 14, 'square');
+          } else if (ev.itemId === 'bomb' && ev.pos && !triggeredBomb) {
+            this.triggerBombExplosion(ev.pos.x, ev.pos.y);
+          } else if (ev.itemId === 'warp_feather' && ev.from && ev.to && !triggeredWarp) {
+            this.triggerWarpEffect(ev.from, ev.to);
           }
           break;
         }
@@ -1935,12 +2284,18 @@ export class CanvasRenderer {
           this.glide = null;
           this.afterimages = [];
           this.floorFadeStart = now();
+          if (activeState) {
+            this.snapCameraToHero(activeState.playerPos);
+          }
           break;
         }
         case 'undo':
         case 'save_loaded': {
           this.glide = null;
           this.afterimages = [];
+          if (activeState) {
+            this.snapCameraToHero(activeState.playerPos);
+          }
           break;
         }
         default:
@@ -2016,7 +2371,8 @@ export class CanvasRenderer {
     this.lastFrameTime = t;
 
     const ctx = this.ctx;
-    const size = this.tileSize * GRID_SIZE;
+    const canvasSize = this.getLogicalSize();
+    const worldSize = this.tileSize * GRID_SIZE;
 
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -2024,7 +2380,7 @@ export class CanvasRenderer {
 
     if (!this.state) {
       ctx.fillStyle = '#121014';
-      ctx.fillRect(0, 0, size, size);
+      ctx.fillRect(0, 0, canvasSize, canvasSize);
       ctx.restore();
       return;
     }
@@ -2032,7 +2388,7 @@ export class CanvasRenderer {
     const floorData = this.state.floors[this.state.floor];
     if (!floorData) {
       ctx.fillStyle = '#121014';
-      ctx.fillRect(0, 0, size, size);
+      ctx.fillRect(0, 0, canvasSize, canvasSize);
       ctx.restore();
       return;
     }
@@ -2041,12 +2397,48 @@ export class CanvasRenderer {
     const actPalette = ACT_PALETTES[theme] ?? ACT_PALETTES.act1;
     const animFrame: 0 | 1 = Math.floor(t / 460) % 2 === 0 ? 0 : 1;
 
+    // Update smooth hero-follow camera in 'follow' mode
+    const visualHeroPos = this.getInterpolatedHeroPos(this.state, t);
+    if (!this.cameraInitialized) {
+      this.snapCameraToHero(this.state.playerPos);
+    } else if (this.viewMode === 'follow') {
+      const target = this.computeTargetCamera(visualHeroPos);
+      const lerpAlpha = 1 - Math.exp(-13 * dt);
+      const dx = target.x - this.cameraX;
+      const dy = target.y - this.cameraY;
+      this.cameraX = Math.abs(dx) < 0.002 ? target.x : this.cameraX + dx * lerpAlpha;
+      this.cameraY = Math.abs(dy) < 0.002 ? target.y : this.cameraY + dy * lerpAlpha;
+    }
+
     const shakeOffset = this.computeShakeOffset(t);
     ctx.fillStyle = actPalette.voidBg;
-    ctx.fillRect(0, 0, size, size);
+    ctx.fillRect(0, 0, canvasSize, canvasSize);
 
+    // Precompute living aura_drain hazard cells across this 17x17 floor
+    const auraMap = this.computeAuraDrainMap(floorData, this.state);
+
+    // Compute visible tile bounds for fast 60fps rendering
+    const isOverview = this.viewMode === 'overview';
+    const ovScale = canvasSize / worldSize;
+    const minX = isOverview ? 0 : Math.max(0, Math.floor(this.cameraX) - 1);
+    const maxX = isOverview
+      ? GRID_SIZE - 1
+      : Math.min(GRID_SIZE - 1, Math.ceil(this.cameraX + VIEWPORT_TILES));
+    const minY = isOverview ? 0 : Math.max(0, Math.floor(this.cameraY) - 1);
+    const maxY = isOverview
+      ? GRID_SIZE - 1
+      : Math.min(GRID_SIZE - 1, Math.ceil(this.cameraY + VIEWPORT_TILES));
+
+    // ---- WORLD SPACE TRANSFORM ----
     ctx.save();
-    ctx.translate(shakeOffset.x, shakeOffset.y);
+    if (isOverview) {
+      ctx.translate(shakeOffset.x * ovScale, shakeOffset.y * ovScale);
+      ctx.scale(ovScale, ovScale);
+    } else {
+      const camPxX = Math.round(this.cameraX * this.tileSize);
+      const camPxY = Math.round(this.cameraY * this.tileSize);
+      ctx.translate(shakeOffset.x - camPxX, shakeOffset.y - camPxY);
+    }
 
     const lights: Array<{
       x: number;
@@ -2061,12 +2453,18 @@ export class CanvasRenderer {
       y: number;
       preview: CombatPreview;
     }> = [];
+    const hazardTags: Array<{
+      x: number;
+      y: number;
+      damage: number;
+      kind: 'frost' | 'lava' | 'aura';
+    }> = [];
 
-    // PASS 1: Base tiles + south-wall 3D drop shadows
-    for (let y = 0; y < GRID_SIZE; y++) {
+    // PASS 1: Base tiles + south-wall 3D drop shadows + hazard / aura_drain halos
+    for (let y = minY; y <= maxY; y++) {
       const row = floorData.grid[y];
       if (!row) continue;
-      for (let x = 0; x < GRID_SIZE; x++) {
+      for (let x = minX; x <= maxX; x++) {
         const cell = row[x];
         if (!cell) continue;
         const px = x * this.tileSize;
@@ -2081,7 +2479,11 @@ export class CanvasRenderer {
         }
 
         if (
-          cell.tile === 'floor' &&
+          (cell.tile === 'floor' ||
+            cell.tile === 'plate' ||
+            cell.tile === 'plate_active' ||
+            cell.tile === 'terrain_frost' ||
+            cell.tile === 'terrain_lava') &&
           y > 0 &&
           floorData.grid[y - 1]?.[x] &&
           SOLID_SHADOW_CASTERS.has(floorData.grid[y - 1][x].tile)
@@ -2094,6 +2496,30 @@ export class CanvasRenderer {
           ctx.fillRect(px, py, this.tileSize, shadowH);
         }
 
+        // Hazard terrain & aura_drain visual danger cues (only when active/unmitigated)
+        let terrainDmg = 0;
+        let terrainKind: 'frost' | 'lava' | null = null;
+        if (cell.tile === 'terrain_frost' && !this.state.player.hasFrostCharm) {
+          terrainDmg = cell.terrainDamage ?? 80;
+          terrainKind = 'frost';
+        } else if (cell.tile === 'terrain_lava' && !this.state.player.hasFlameCharm) {
+          terrainDmg = cell.terrainDamage ?? 160;
+          terrainKind = 'lava';
+        }
+        const auraDmg = auraMap.get(`${x},${y}`) ?? 0;
+        if (auraDmg > 0) {
+          this.drawAuraWarningTile(ctx, px, py, t, theme);
+        }
+        const totalHazard = terrainDmg + auraDmg;
+        if (totalHazard > 0 && !cell.monsterId && !cell.npcId) {
+          hazardTags.push({
+            x,
+            y,
+            damage: totalHazard,
+            kind: auraDmg > 0 ? 'aura' : (terrainKind ?? 'lava'),
+          });
+        }
+
         if (cell.tile === 'torch_wall') {
           lights.push({
             x: px + this.tileSize * 0.5,
@@ -2103,16 +2529,32 @@ export class CanvasRenderer {
             flickerPhase: x * 2.13 + y * 3.71,
             flickerAmp: 0.08,
           });
-        } else if (cell.tile === 'lava') {
+        } else if (cell.tile === 'lava' || cell.tile === 'terrain_lava') {
           lights.push({
             x: px + this.tileSize * 0.5,
             y: py + this.tileSize * 0.5,
-            radius: this.tileSize * 1.45,
+            radius: this.tileSize * (cell.tile === 'terrain_lava' ? 1.25 : 1.45),
             color:
               theme === 'act2'
-                ? 'rgba(214, 58, 78, 0.14)'
-                : 'rgba(255, 112, 36, 0.16)',
+                ? 'rgba(56, 224, 140, 0.14)'
+                : theme === 'act3'
+                  ? 'rgba(82, 200, 255, 0.14)'
+                  : theme === 'act5'
+                    ? 'rgba(168, 118, 255, 0.16)'
+                    : 'rgba(255, 112, 36, 0.16)',
             flickerPhase: x * 1.7 + y * 2.3,
+            flickerAmp: 0.05,
+          });
+        } else if (cell.tile === 'plate' || cell.tile === 'plate_active') {
+          lights.push({
+            x: px + this.tileSize * 0.5,
+            y: py + this.tileSize * 0.5,
+            radius: this.tileSize * 1.15,
+            color:
+              cell.tile === 'plate_active'
+                ? 'rgba(52, 211, 153, 0.2)'
+                : 'rgba(230, 194, 86, 0.16)',
+            flickerPhase: x * 1.3 + y,
             flickerAmp: 0.05,
           });
         } else if (cell.tile === 'stairs_up') {
@@ -2128,11 +2570,11 @@ export class CanvasRenderer {
       }
     }
 
-    // PASS 2: Items, NPCs, Monsters (with dramatic Boss thematic auras!)
-    for (let y = 0; y < GRID_SIZE; y++) {
+    // PASS 2: Items, NPCs (incl. CC glow), Monsters (with Boss & MiniBoss thematic auras!)
+    for (let y = minY; y <= maxY; y++) {
       const row = floorData.grid[y];
       if (!row) continue;
-      for (let x = 0; x < GRID_SIZE; x++) {
+      for (let x = minX; x <= maxX; x++) {
         const cell = row[x];
         if (!cell) continue;
         const px = x * this.tileSize;
@@ -2145,7 +2587,11 @@ export class CanvasRenderer {
             const isRelic =
               cell.itemId === 'holy_water' ||
               cell.itemId === 'silver_cross' ||
-              cell.itemId === 'teleporter';
+              cell.itemId === 'teleporter' ||
+              cell.itemId === 'bomb' ||
+              cell.itemId === 'warp_feather' ||
+              cell.itemId === 'charm_frost' ||
+              cell.itemId === 'charm_flame';
             const bob = isRelic
               ? Math.round(Math.sin(t * 0.005 + x + y) * (1.5 * this.getScale()))
               : 0;
@@ -2155,17 +2601,37 @@ export class CanvasRenderer {
 
         if (cell.npcId) {
           this.drawEntityShadow(ctx, px, py, 0.34);
-          if (cell.npcId === 'npc_altar_1' || cell.npcId === 'npc_altar_2') {
+          if (
+            cell.npcId === 'npc_altar_1' ||
+            cell.npcId === 'npc_altar_2' ||
+            cell.npcId === 'npc_altar_3' ||
+            cell.npcId === 'npc_altar_4'
+          ) {
             lights.push({
               x: px + this.tileSize * 0.5,
               y: py + this.tileSize * 0.38,
               radius: this.tileSize * 1.9,
               color:
                 cell.npcId === 'npc_altar_2'
-                  ? 'rgba(72, 226, 214, 0.22)'
-                  : 'rgba(255, 196, 86, 0.22)',
+                  ? 'rgba(52, 232, 154, 0.22)'
+                  : cell.npcId === 'npc_altar_3'
+                    ? 'rgba(92, 227, 255, 0.24)'
+                    : cell.npcId === 'npc_altar_4'
+                      ? 'rgba(255, 112, 46, 0.25)'
+                      : 'rgba(255, 196, 86, 0.22)',
               flickerPhase: x + y * 1.9,
               flickerAmp: 0.06,
+            });
+          } else if (cell.npcId === 'npc_princess') {
+            // Warm golden-champagne sanctuary radiance around CC!
+            this.drawCcSanctuaryAura(ctx, px, py, t);
+            lights.push({
+              x: px + this.tileSize * 0.5,
+              y: py + this.tileSize * 0.5,
+              radius: this.tileSize * 2.1,
+              color: 'rgba(255, 224, 148, 0.26)',
+              flickerPhase: 0.9,
+              flickerAmp: 0.04,
             });
           } else if (cell.npcId === 'npc_fairy' || cell.npcId === 'npc_knight_spirit') {
             lights.push({
@@ -2186,22 +2652,35 @@ export class CanvasRenderer {
 
         if (cell.monsterId) {
           const isBoss = this.atlas.isBossSprite(cell.monsterId);
+          const isMiniBoss = this.atlas.isMiniBossSprite(cell.monsterId);
           if (isBoss) {
             this.drawBossAura(ctx, px, py, t, cell.monsterId);
             lights.push({
               x: px + this.tileSize * 0.5,
               y: py + this.tileSize * 0.5,
-              radius: this.tileSize * 2.3,
+              radius: this.tileSize * 2.35,
               color:
                 cell.monsterId === 'boss_skeleton_captain'
                   ? 'rgba(92, 242, 155, 0.22)'
                   : cell.monsterId === 'boss_blood_lord'
                     ? 'rgba(235, 52, 72, 0.25)'
-                    : cell.monsterId === 'boss_primordial_shadow'
-                      ? 'rgba(255, 92, 66, 0.28)'
-                      : 'rgba(240, 178, 56, 0.24)',
+                    : cell.monsterId === 'boss_frost_dragon_knight'
+                      ? 'rgba(86, 212, 255, 0.26)'
+                      : cell.monsterId === 'boss_primordial_shadow'
+                        ? 'rgba(255, 92, 66, 0.28)'
+                        : 'rgba(240, 178, 56, 0.24)',
               flickerPhase: 0.4,
               flickerAmp: 0.08,
+            });
+          } else if (isMiniBoss) {
+            this.drawMiniBossAura(ctx, px, py, t, cell.monsterId);
+            lights.push({
+              x: px + this.tileSize * 0.5,
+              y: py + this.tileSize * 0.5,
+              radius: this.tileSize * 1.65,
+              color: 'rgba(245, 168, 72, 0.18)',
+              flickerPhase: x * 1.1,
+              flickerAmp: 0.06,
             });
           } else {
             this.drawEntityShadow(ctx, px, py, 0.36);
@@ -2232,46 +2711,504 @@ export class CanvasRenderer {
     this.drawAfterimages(ctx, t);
     this.drawHero(ctx, this.state, theme, animFrame, t, lights);
 
-    // PASS 4: Hover / Tap Reticle
+    // PASS 4: Hover Reticle + Symmetric Warp Feather Target Preview
     if (this.hoverTile) {
       this.drawHoverReticle(ctx, this.hoverTile.x, this.hoverTile.y, t);
     }
+    if (this.warpPreview) {
+      this.drawWarpPreview(ctx, floorData, this.state, t);
+    }
 
-    // PASS 5: Modern Dungeon Lighting (flickering radial torch pools + soft vignette)
-    this.drawLightingPass(ctx, size, lights, actPalette.ambientTint, t);
+    // PASS 5: Modern Dungeon Lighting (ambient tint + flickering radial torch pools in world space)
+    this.drawWorldLighting(ctx, worldSize, lights, actPalette.ambientTint, t);
 
-    // PASS 6: Ambient floating torch embers
-    this.updateAndDrawEmbers(ctx, size, dt, t, actPalette.emberColor);
-
-    // PASS 7: Combat, Ascension & Interaction VFX
+    // PASS 6: Combat, Ascension, Bomb, Warp & Plate VFX (world space)
     this.drawShockwaves(ctx, t);
     this.drawAscensionPillars(ctx, t);
     this.drawHitFlashes(ctx, t);
     this.drawSlashes(ctx, t);
     this.drawCrossFlares(ctx, t);
     this.updateAndDrawParticles(ctx, dt, t);
-    this.drawScreenFlashes(ctx, size, t);
 
-    // PASS 8: Crisp Live Monster Damage Badges (drawn AFTER lighting for 100% contrast!)
+    // PASS 7: Crisp Live Monster Damage Badges + Hazard Warning Pills (drawn AFTER lighting!)
+    if (hazardTags.length > 0) {
+      for (const hz of hazardTags) {
+        this.drawHazardTag(ctx, hz.x, hz.y, hz.damage, hz.kind, isOverview);
+      }
+    }
     if (this.showDamageBadges && monsterBadges.length > 0) {
       for (const b of monsterBadges) {
-        this.drawDamageBadge(ctx, b.x, b.y, b.preview);
+        this.drawDamageBadge(ctx, b.x, b.y, b.preview, isOverview);
       }
     }
 
-    // PASS 9: Floating Text Popups
-    this.drawFloatingPopups(ctx, size, t);
+    // PASS 8: Floating Text Popups (clamped cleanly inside visible bounds)
+    const clampMinX = isOverview ? 0 : this.cameraX * this.tileSize;
+    const clampMaxX = isOverview ? worldSize : (this.cameraX + VIEWPORT_TILES) * this.tileSize;
+    const clampMinY = isOverview ? 0 : this.cameraY * this.tileSize;
+    this.drawFloatingPopups(ctx, clampMinX, clampMaxX, clampMinY, t);
 
-    // PASS 10: Subtle floor-transition fade-in
+    ctx.restore(); // ---- END WORLD SPACE TRANSFORM ----
+
+    // PASS 9 (Screen Space): Soft Viewport Vignette
+    this.drawViewportVignette(ctx, canvasSize);
+
+    // PASS 10 (Screen Space): 5-Biome Ambient Particles (embers / spores / snow / sparks / stardust)
+    this.updateAndDrawEmbers(
+      ctx,
+      canvasSize,
+      dt,
+      t,
+      actPalette.emberColor,
+      actPalette.particleStyle
+    );
+
+    // PASS 11 (Screen Space): Screen Flashes + Subtle Floor-Transition Fade
+    this.drawScreenFlashes(ctx, canvasSize, t);
     const fadeElapsed = t - this.floorFadeStart;
     if (fadeElapsed >= 0 && fadeElapsed < 220) {
       const alpha = (1 - fadeElapsed / 220) * 0.45;
       ctx.fillStyle = `rgba(10, 9, 12, ${alpha.toFixed(3)})`;
-      ctx.fillRect(0, 0, size, size);
+      ctx.fillRect(0, 0, canvasSize, canvasSize);
     }
 
-    ctx.restore(); // undo shake
+    // PASS 12 (Screen Space): Interactive Corner 17x17 Pixel Minimap (or Overview return pill)
+    this.drawMinimap(ctx, canvasSize, floorData, this.state, t);
+
     ctx.restore();
+  }
+
+  private getInterpolatedHeroPos(state: GameState, t: number): GridPos {
+    if (!this.glide) return state.playerPos;
+    const p = Math.min(1, (t - this.glide.startTime) / this.glide.durationMs);
+    if (p >= 1) return state.playerPos;
+    const ease = 1 - (1 - p) * (1 - p);
+    return {
+      x: this.glide.fromX + (this.glide.toX - this.glide.fromX) * ease,
+      y: this.glide.fromY + (this.glide.toY - this.glide.fromY) * ease,
+    };
+  }
+
+  private computeAuraDrainMap(
+    floorData: FloorData,
+    state: GameState
+  ): Map<string, number> {
+    const map = new Map<string, number>();
+    if (!this.monsters) return map;
+    const dirs = [
+      [0, -1],
+      [0, 1],
+      [-1, 0],
+      [1, 0],
+    ];
+    for (let y = 0; y < GRID_SIZE; y++) {
+      const row = floorData.grid[y];
+      if (!row) continue;
+      for (let x = 0; x < GRID_SIZE; x++) {
+        const cell = row[x];
+        if (!cell?.monsterId) continue;
+        const baseDef = this.monsters[cell.monsterId];
+        if (!baseDef || !baseDef.traits.includes('aura_drain')) continue;
+        const effDef = getEffectiveMonster(baseDef, state.difficulty);
+        const dmg = effDef.auraDamage ?? 0;
+        if (dmg <= 0) continue;
+
+        for (const [dx, dy] of dirs) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= GRID_SIZE || ny >= GRID_SIZE) continue;
+          const adj = floorData.grid[ny]?.[nx];
+          if (!adj) continue;
+          if (
+            !WALKABLE_STEP_TILES.has(adj.tile) ||
+            adj.monsterId ||
+            adj.npcId
+          ) {
+            continue;
+          }
+          const key = `${nx},${ny}`;
+          map.set(key, (map.get(key) ?? 0) + dmg);
+        }
+      }
+    }
+    return map;
+  }
+
+  private drawAuraWarningTile(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    t: number,
+    theme: ActTheme
+  ): void {
+    const ts = this.tileSize;
+    const s = this.getScale();
+    const pulse = 0.5 + 0.5 * Math.sin(t * 0.006);
+    const pad = Math.max(3, Math.round(3 * s));
+    const isEmerald = theme === 'act2';
+    const isFrost = theme === 'act3';
+    const fillRgb = isEmerald
+      ? '52, 232, 154'
+      : isFrost
+        ? '78, 212, 255'
+        : '248, 72, 92';
+    const strokeRgb = isEmerald
+      ? '110, 255, 184'
+      : isFrost
+        ? '168, 240, 255'
+        : '255, 118, 132';
+
+    ctx.save();
+    ctx.fillStyle = `rgba(${fillRgb}, ${(0.14 + pulse * 0.1).toFixed(3)})`;
+    ctx.fillRect(px + pad, py + pad, ts - pad * 2, ts - pad * 2);
+
+    ctx.strokeStyle = `rgba(${strokeRgb}, ${(0.45 + pulse * 0.3).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.5, 1.8 * s);
+    ctx.setLineDash([6 * s, 4 * s]);
+    ctx.strokeRect(px + pad, py + pad, ts - pad * 2, ts - pad * 2);
+    ctx.restore();
+  }
+
+  private drawHazardTag(
+    ctx: CanvasRenderingContext2D,
+    gx: number,
+    gy: number,
+    damage: number,
+    kind: 'frost' | 'lava' | 'aura',
+    isOverview: boolean
+  ): void {
+    const label = `-${damage}`;
+    const ts = this.tileSize;
+    const fontSize = Math.max(
+      10,
+      Math.round(ts * (isOverview ? 0.28 : 0.21))
+    );
+    const textColor =
+      kind === 'frost'
+        ? '#7ce8ff'
+        : kind === 'lava'
+          ? '#ff9d47'
+          : '#ff7b8a';
+    const borderColor =
+      kind === 'frost'
+        ? 'rgba(92, 224, 255, 0.7)'
+        : kind === 'lava'
+          ? 'rgba(255, 146, 56, 0.75)'
+          : 'rgba(248, 92, 114, 0.8)';
+
+    ctx.save();
+    ctx.font = `700 ${fontSize}px ui-monospace, "JetBrains Mono", Consolas, monospace`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+
+    const measured = ctx.measureText(label);
+    const padX = Math.max(3, Math.round(ts * 0.065));
+    const pillH = Math.max(12, Math.round(fontSize + Math.max(4, ts * 0.06)));
+    const pillW = Math.min(
+      Math.round(ts * 0.9),
+      Math.max(pillH, Math.ceil(measured.width) + padX * 2)
+    );
+    const margin = Math.max(2, Math.round(ts * 0.035));
+    const pillX = Math.round(gx * ts + margin);
+    const pillY = Math.round(gy * ts + margin);
+    const r = Math.max(3, Math.round(ts * 0.05));
+
+    ctx.fillStyle = 'rgba(10, 9, 14, 0.86)';
+    this.traceRoundedRect(ctx, pillX, pillY, pillW, pillH, r);
+    ctx.fill();
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = Math.max(1, ts * 0.018);
+    ctx.stroke();
+
+    ctx.fillStyle = textColor;
+    ctx.fillText(label, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+    ctx.restore();
+  }
+
+  private drawWarpPreview(
+    ctx: CanvasRenderingContext2D,
+    floorData: FloorData,
+    state: GameState,
+    t: number
+  ): void {
+    if (!this.warpPreview) return;
+    const { to } = this.warpPreview;
+    if (to.x < 0 || to.y < 0 || to.x >= GRID_SIZE || to.y >= GRID_SIZE) return;
+
+    // Resolve validity cleanly if caller only passed bare GridPos
+    let valid = this.warpPreview.valid;
+    if (valid === undefined) {
+      const destCell = floorData.grid[to.y]?.[to.x];
+      valid = Boolean(
+        destCell &&
+          WALKABLE_STEP_TILES.has(destCell.tile) &&
+          !destCell.monsterId &&
+          !destCell.npcId
+      );
+    }
+
+    const ts = this.tileSize;
+    const s = this.getScale();
+    const cx = (to.x + 0.5) * ts;
+    const cy = (to.y + 0.5) * ts;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 0.009);
+
+    ctx.save();
+
+    // Subtle dashed mirror symmetry vector from Hero to destination
+    const fromPos = this.warpPreview.from ?? state.playerPos;
+    const fx = (fromPos.x + 0.5) * ts;
+    const fy = (fromPos.y + 0.5) * ts;
+    ctx.strokeStyle = valid
+      ? `rgba(92, 232, 255, ${(0.3 + pulse * 0.25).toFixed(3)})`
+      : `rgba(248, 113, 113, ${(0.28 + pulse * 0.22).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.5, 2 * s);
+    ctx.setLineDash([8 * s, 6 * s]);
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(cx, cy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (valid) {
+      // Glowing emerald-gold pulsing concentric target reticle
+      const grad = ctx.createRadialGradient(cx, cy, 2 * s, cx, cy, ts * 0.54);
+      grad.addColorStop(0, `rgba(92, 242, 214, ${(0.38 + pulse * 0.2).toFixed(3)})`);
+      grad.addColorStop(0.6, `rgba(245, 200, 76, ${(0.18 + pulse * 0.1).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ts * 0.54, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(92, 245, 214, ${(0.75 + pulse * 0.22).toFixed(3)})`;
+      ctx.lineWidth = 2.6 * s;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ts * (0.34 + pulse * 0.06), 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 224, 102, ${(0.75 + pulse * 0.2).toFixed(3)})`;
+      ctx.lineWidth = 1.8 * s;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ts * (0.2 + (1 - pulse) * 0.04), 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff9d6';
+      drawFourPointStar(ctx, cx, cy, ts * 0.16, ts * 0.045, t * 0.0025);
+      ctx.fill();
+    } else {
+      // Blocked destination: bold pulsing crimson X
+      const pad = ts * 0.14;
+      const px = to.x * ts;
+      const py = to.y * ts;
+      ctx.fillStyle = `rgba(239, 68, 68, ${(0.22 + pulse * 0.14).toFixed(3)})`;
+      ctx.fillRect(px + pad * 0.5, py + pad * 0.5, ts - pad, ts - pad);
+      ctx.strokeStyle = `rgba(248, 113, 113, ${(0.82 + pulse * 0.18).toFixed(3)})`;
+      ctx.lineWidth = 3.5 * s;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(px + pad, py + pad);
+      ctx.lineTo(px + ts - pad, py + ts - pad);
+      ctx.moveTo(px + ts - pad, py + pad);
+      ctx.lineTo(px + pad, py + ts - pad);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawMinimap(
+    ctx: CanvasRenderingContext2D,
+    canvasSize: number,
+    floorData: FloorData,
+    state: GameState,
+    t: number
+  ): void {
+    const box = this.getMinimapRect(canvasSize);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 0.007);
+
+    ctx.save();
+    if (this.viewMode === 'overview') {
+      // Sleek clickable top-right pill to return to 11x11 hero-follow mode
+      ctx.fillStyle = 'rgba(10, 10, 16, 0.84)';
+      this.traceRoundedRect(ctx, box.x, box.y, box.w, box.h, Math.round(box.h * 0.35));
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(230, 198, 117, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const fs = Math.max(12, Math.round(box.h * 0.44));
+      ctx.font = `700 ${fs}px system-ui, -apple-system, "PingFang SC", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f5e6c4';
+      ctx.fillText('🔍 跟随 [Tab]', box.x + box.w * 0.5, box.y + box.h * 0.52);
+      ctx.restore();
+      return;
+    }
+
+    // Semi-transparent obsidian minimap frame with antique brass border
+    const radius = Math.max(6, Math.round(box.pad * 0.9));
+    ctx.fillStyle = 'rgba(9, 9, 14, 0.82)';
+    this.traceRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(217, 178, 92, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const gx0 = box.x + box.pad;
+    const gy0 = box.y + box.pad;
+    const c = box.cell;
+
+    for (let y = 0; y < GRID_SIZE; y++) {
+      const row = floorData.grid[y];
+      if (!row) continue;
+      for (let x = 0; x < GRID_SIZE; x++) {
+        const cell = row[x];
+        if (!cell) continue;
+        const cx = gx0 + x * c;
+        const cy = gy0 + y * c;
+
+        // Base terrain color (wall_cracked intentionally matches wall so secrets remain fair)
+        let color = '#171b24';
+        switch (cell.tile) {
+          case 'void':
+            color = '#09090e';
+            break;
+          case 'wall':
+          case 'wall_cracked':
+          case 'torch_wall':
+            color = '#363f4f';
+            break;
+          case 'wall_sealed':
+            color = '#755a36';
+            break;
+          case 'lava':
+            color = '#a83318';
+            break;
+          case 'terrain_frost':
+            color = '#3b8ec4';
+            break;
+          case 'terrain_lava':
+            color = '#c94a1c';
+            break;
+          case 'plate':
+            color = '#34d399';
+            break;
+          case 'plate_active':
+            color = '#15803d';
+            break;
+          case 'door_yellow':
+            color = '#facc15';
+            break;
+          case 'door_blue':
+            color = '#38bdf8';
+            break;
+          case 'door_red':
+            color = '#f87171';
+            break;
+          case 'door_special':
+            color = '#c084fc';
+            break;
+          case 'door_gate':
+            color = '#10b981';
+            break;
+          case 'stairs_up':
+          case 'stairs_down':
+            color = '#ffffff';
+            break;
+          default:
+            color = '#171b24';
+            break;
+        }
+        ctx.fillStyle = color;
+        ctx.fillRect(cx, cy, c, c);
+
+        // Entity overlays on top of tile
+        if (cell.itemId) {
+          ctx.fillStyle = '#fbbf24';
+          const pad = Math.max(1, Math.floor(c * 0.22));
+          ctx.fillRect(cx + pad, cy + pad, c - pad * 2, c - pad * 2);
+        }
+        if (cell.npcId) {
+          ctx.fillStyle =
+            cell.npcId === 'npc_princess'
+              ? pulse > 0.5
+                ? '#fff2b8'
+                : '#ffd466'
+              : '#67e8f9';
+          const pad = Math.max(1, Math.floor(c * 0.16));
+          ctx.fillRect(cx + pad, cy + pad, c - pad * 2, c - pad * 2);
+        }
+        if (cell.monsterId) {
+          const isBossOrMini =
+            this.atlas.isBossSprite(cell.monsterId) ||
+            this.atlas.isMiniBossSprite(cell.monsterId);
+          ctx.fillStyle = isBossOrMini
+            ? pulse > 0.4
+              ? '#ff2e4c'
+              : '#ff8a98'
+            : '#c24141';
+          const pad = isBossOrMini ? 0 : Math.max(1, Math.floor(c * 0.22));
+          ctx.fillRect(cx + pad, cy + pad, c - pad * 2, c - pad * 2);
+        }
+      }
+    }
+
+    // Pulsing Hero marker
+    const hx = gx0 + state.playerPos.x * c;
+    const hy = gy0 + state.playerPos.y * c;
+    ctx.fillStyle = pulse > 0.45 ? '#5cf5ff' : '#ffe666';
+    ctx.fillRect(hx, hy, c, c);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(hx + 0.5, hy + 0.5, c - 1, c - 1);
+
+    // Crisp current 11x11 camera viewport outline inside 17x17 minimap
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(
+      Math.round(gx0 + this.cameraX * c) + 0.5,
+      Math.round(gy0 + this.cameraY * c) + 0.5,
+      Math.round(VIEWPORT_TILES * c) - 1,
+      Math.round(VIEWPORT_TILES * c) - 1
+    );
+
+    // Compact bottom caption inside minimap bezel
+    const capFs = Math.max(10, Math.round(box.captionH * 0.62));
+    ctx.font = `700 ${capFs}px ui-monospace, "PingFang SC", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(235, 218, 178, 0.88)';
+    ctx.fillText(
+      '17×17 全局 [Tab]',
+      box.x + box.w * 0.5,
+      gy0 + GRID_SIZE * c + box.captionH * 0.56
+    );
+
+    ctx.restore();
+  }
+
+  private traceRoundedRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+  ): void {
+    const rad = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
   }
 
   private resolveCombatPreview(
@@ -2282,7 +3219,11 @@ export class CanvasRenderer {
       return this.previewResolver(monsterId, state);
     }
     if (this.monsters && this.monsters[monsterId]) {
-      return calculateCombatPreview(state.player, this.monsters[monsterId]!);
+      return calculateCombatPreview(
+        state.player,
+        this.monsters[monsterId]!,
+        state.difficulty
+      );
     }
     return null;
   }
@@ -2309,7 +3250,98 @@ export class CanvasRenderer {
     ctx.fill();
   }
 
-  /** Dramatic thematic floor magic rings & rising particles beneath each of the 4 Bosses! */
+  /** Soft warm champagne-gold shimmer aura beneath CC (`npc_princess`). */
+  private drawCcSanctuaryAura(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    t: number
+  ): void {
+    const s = this.getScale();
+    const sec = t * 0.001;
+    const pulse = 0.5 + 0.5 * Math.sin(sec * 3.8);
+    const cx = px + this.tileSize * 0.5;
+    const footY = py + this.tileSize * 0.84;
+    const moteSz = Math.max(2, Math.round(2 * s));
+
+    ctx.save();
+    const rad = this.tileSize * (0.48 + pulse * 0.06);
+    const grad = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, rad);
+    grad.addColorStop(0, `rgba(255, 232, 166, ${(0.42 + pulse * 0.14).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(255, 212, 102, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(cx, footY, rad, rad * 0.44, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (let i = 0; i < 4; i++) {
+      const p = (sec * 0.55 + i * 0.25) % 1;
+      const a = Math.sin(p * Math.PI) * 0.85;
+      const mx = cx + Math.sin(sec * 2.1 + i * 1.6) * this.tileSize * 0.34;
+      const my = footY - p * this.tileSize * 0.85;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = i % 2 === 0 ? '#fff5cc' : '#ffd466';
+      ctx.fillRect(Math.round(mx), Math.round(my), moteSz, moteSz);
+    }
+    ctx.restore();
+  }
+
+  /** Sleek pulsing floor aura beneath all 5 Act MiniBosses. */
+  private drawMiniBossAura(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    t: number,
+    monsterId: MonsterId
+  ): void {
+    const s = this.getScale();
+    const sec = t * 0.001;
+    const pulse = 0.5 + 0.5 * Math.sin(sec * 4.5);
+    const cx = px + this.tileSize * 0.5;
+    const footY = py + this.tileSize * 0.83;
+
+    let ringColor = '#f5a642';
+    let glowRgb = '245, 166, 66';
+    if (monsterId === 'miniboss_rot_sentinel' || monsterId === 'miniboss_thorn_dryad') {
+      ringColor = '#4ade80';
+      glowRgb = '74, 222, 128';
+    } else if (monsterId === 'miniboss_frost_alpha') {
+      ringColor = '#5ce1ff';
+      glowRgb = '92, 225, 255';
+    } else if (monsterId === 'miniboss_forge_demon') {
+      ringColor = '#ff6e24';
+      glowRgb = '255, 110, 36';
+    } else if (monsterId === 'miniboss_twin_warden') {
+      ringColor = '#c084fc';
+      glowRgb = '192, 132, 252';
+    }
+
+    ctx.save();
+    const rad = this.tileSize * (0.48 + pulse * 0.05);
+    const grad = ctx.createRadialGradient(cx, footY, 2 * s, cx, footY, rad);
+    grad.addColorStop(0, `rgba(${glowRgb}, ${(0.32 + pulse * 0.14).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(cx, footY, rad, rad * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(cx, footY);
+    ctx.scale(1, 0.44);
+    ctx.rotate(sec * 0.85);
+    ctx.strokeStyle = ringColor;
+    ctx.globalAlpha = 0.55 + pulse * 0.2;
+    ctx.lineWidth = 1.5 * s;
+    ctx.setLineDash([5 * s, 4 * s]);
+    ctx.beginPath();
+    ctx.arc(0, 0, this.tileSize * 0.42, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  /** Dramatic thematic floor magic rings & rising particles beneath each of the 5 Major Bosses! */
   private drawBossAura(
     ctx: CanvasRenderingContext2D,
     px: number,
@@ -2336,6 +3368,10 @@ export class CanvasRenderer {
       glowColor = `rgba(235, 42, 68, ${(0.44 + pulse * 0.16).toFixed(3)})`;
       ringColor = '#ff3850';
       moteColor = '#ff8090';
+    } else if (monsterId === 'boss_frost_dragon_knight') {
+      glowColor = `rgba(72, 206, 255, ${(0.46 + pulse * 0.16).toFixed(3)})`;
+      ringColor = '#66e3ff';
+      moteColor = '#e6fcff';
     } else if (monsterId === 'boss_false_demon_king') {
       glowColor = `rgba(245, 162, 48, ${(0.42 + pulse * 0.16).toFixed(3)})`;
       ringColor = '#f5b842';
@@ -2370,10 +3406,14 @@ export class CanvasRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    if (monsterId === 'boss_primordial_shadow') {
-      // Secondary counter-spinning inner void ring
+    if (
+      monsterId === 'boss_primordial_shadow' ||
+      monsterId === 'boss_frost_dragon_knight'
+    ) {
+      // Secondary counter-spinning inner sovereign ring
       ctx.rotate(sec * 2.8);
-      ctx.strokeStyle = '#ff3842';
+      ctx.strokeStyle =
+        monsterId === 'boss_frost_dragon_knight' ? '#b3f0ff' : '#ff3842';
       ctx.lineWidth = 1.4 * s;
       ctx.beginPath();
       ctx.arc(0, 0, this.tileSize * 0.34, 0, Math.PI * 2);
@@ -2393,10 +3433,15 @@ export class CanvasRenderer {
       ctx.fillRect(Math.round(mx), Math.round(my), moteSz, moteSz);
     }
 
-    // Occasional crackling void-gold lightning arc on 21F Final Boss
-    if (monsterId === 'boss_primordial_shadow' && Math.sin(sec * 17) > 0.72) {
+    // Occasional crackling arc on 30F Frost Dragon Knight & 50F Final Boss
+    if (
+      (monsterId === 'boss_primordial_shadow' ||
+        monsterId === 'boss_frost_dragon_knight') &&
+      Math.sin(sec * 17) > 0.72
+    ) {
       ctx.globalAlpha = 0.8;
-      ctx.strokeStyle = '#ffe280';
+      ctx.strokeStyle =
+        monsterId === 'boss_frost_dragon_knight' ? '#c4f5ff' : '#ffe280';
       ctx.lineWidth = 1.4 * s;
       const side = Math.sin(sec * 11) > 0 ? 1 : -1;
       const lx = cx + side * this.tileSize * 0.34;
@@ -2585,9 +3630,9 @@ export class CanvasRenderer {
     ctx.restore();
   }
 
-  private drawLightingPass(
+  private drawWorldLighting(
     ctx: CanvasRenderingContext2D,
-    size: number,
+    worldSize: number,
     lights: Array<{
       x: number;
       y: number;
@@ -2601,7 +3646,7 @@ export class CanvasRenderer {
   ): void {
     ctx.save();
     ctx.fillStyle = ambientTint;
-    ctx.fillRect(0, 0, size, size);
+    ctx.fillRect(0, 0, worldSize, worldSize);
 
     ctx.globalCompositeOperation = 'lighter';
     const sec = t * 0.001;
@@ -2619,47 +3664,91 @@ export class CanvasRenderer {
       ctx.arc(light.x, light.y, r, 0, Math.PI * 2);
       ctx.fill();
     }
-
-    ctx.globalCompositeOperation = 'source-over';
-    const cx = size * 0.5;
-    const cy = size * 0.5;
-    const vignette = ctx.createRadialGradient(
-      cx,
-      cy,
-      size * 0.34,
-      cx,
-      cy,
-      size * 0.74
-    );
-    vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    vignette.addColorStop(1, 'rgba(6, 5, 8, 0.34)');
-    ctx.fillStyle = vignette;
-    ctx.fillRect(0, 0, size, size);
     ctx.restore();
   }
 
+  private drawViewportVignette(
+    ctx: CanvasRenderingContext2D,
+    canvasSize: number
+  ): void {
+    ctx.save();
+    const cx = canvasSize * 0.5;
+    const cy = canvasSize * 0.5;
+    const vignette = ctx.createRadialGradient(
+      cx,
+      cy,
+      canvasSize * 0.35,
+      cx,
+      cy,
+      canvasSize * 0.74
+    );
+    vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vignette.addColorStop(1, 'rgba(6, 5, 9, 0.34)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, canvasSize, canvasSize);
+    ctx.restore();
+  }
+
+  /** 5-Biome ambient particle engine: warm embers, emerald spores, falling snow, volcanic sparks, golden stardust. */
   private updateAndDrawEmbers(
     ctx: CanvasRenderingContext2D,
     size: number,
     dt: number,
     t: number,
-    color: string
+    color: string,
+    style: BiomeParticleStyle = 'ember'
   ): void {
     const s = this.getScale();
     const sec = t * 0.001;
     ctx.save();
     ctx.fillStyle = color;
+
     for (const e of this.embers) {
-      e.y -= e.speedY * dt;
-      if (e.y < -0.02) {
-        e.y = 1.02;
+      if (style === 'snow') {
+        // Gently falling snow crystals
+        e.y += e.speedY * 0.95 * dt;
+        if (e.y > 1.02) e.y = -0.02;
+      } else if (style === 'spore') {
+        // Soft slowly drifting emerald spores
+        e.y -= e.speedY * 0.45 * dt;
+        if (e.y < -0.02) e.y = 1.02;
+      } else if (style === 'spark') {
+        // Energetic volcanic sparks rising briskly
+        e.y -= e.speedY * 1.65 * dt;
+        if (e.y < -0.02) e.y = 1.02;
+      } else if (style === 'stardust') {
+        // Slow drifting golden celestial dust
+        e.y -= e.speedY * 0.55 * dt;
+        e.x = (e.x + 0.004 * dt) % 1;
+        if (e.y < -0.02) e.y = 1.02;
+      } else {
+        // Classic Act 1 warm torch embers
+        e.y -= e.speedY * dt;
+        if (e.y < -0.02) e.y = 1.02;
       }
-      const x = (e.x + Math.sin(sec * 1.4 + e.driftPhase) * e.driftAmp) * size;
+
+      const swayMult = style === 'snow' ? 2.1 : style === 'spore' ? 1.8 : 1;
+      const x =
+        (e.x + Math.sin(sec * 1.4 + e.driftPhase) * e.driftAmp * swayMult) * size;
       const y = e.y * size;
       const shimmer = 0.55 + 0.45 * Math.sin(sec * 4.2 + e.driftPhase);
       const sz = Math.max(1.5, e.size * s);
       ctx.globalAlpha = e.alpha * shimmer;
-      ctx.fillRect(Math.round(x), Math.round(y), sz, sz);
+
+      if (style === 'stardust') {
+        drawFourPointStar(ctx, x, y, sz * 1.4, sz * 0.45, sec + e.driftPhase);
+        ctx.fill();
+      } else if (style === 'snow') {
+        ctx.beginPath();
+        ctx.arc(x, y, sz * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (style === 'spore') {
+        ctx.beginPath();
+        ctx.arc(x, y, sz * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(Math.round(x), Math.round(y), sz, sz);
+      }
     }
     ctx.restore();
   }
@@ -2707,7 +3796,8 @@ export class CanvasRenderer {
       const descend = Math.min(1, p / 0.16);
       const alpha = p < 0.2 ? p / 0.2 : Math.max(0, 1 - (p - 0.2) / 0.8);
       const halfW = this.tileSize * (0.72 * (1 - p * 0.55));
-      const beamH = footY * descend;
+      const beamTop = Math.max(0, footY - this.tileSize * 5.5);
+      const beamH = (footY - beamTop) * descend;
 
       const grad = ctx.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
       grad.addColorStop(0, 'rgba(255,255,255,0)');
@@ -2718,7 +3808,7 @@ export class CanvasRenderer {
 
       ctx.globalAlpha = alpha * 0.72;
       ctx.fillStyle = grad;
-      ctx.fillRect(cx - halfW, 0, halfW * 2, beamH);
+      ctx.fillRect(cx - halfW, beamTop, halfW * 2, beamH);
 
       // Radiant floor flare at the Hero's feet
       const floorR = this.tileSize * (0.95 * (1 - p * 0.2));
@@ -2788,7 +3878,6 @@ export class CanvasRenderer {
       const cy = (cf.y + 0.5) * this.tileSize;
       const fade = 1 - p * p;
 
-      // Luminous silver-white 4-point holy cross flare
       const armV = this.tileSize * (0.62 * (1 - p * 0.25));
       const armH = this.tileSize * (0.48 * (1 - p * 0.25));
       ctx.globalAlpha = fade;
@@ -2879,14 +3968,15 @@ export class CanvasRenderer {
     ctx: CanvasRenderingContext2D,
     gx: number,
     gy: number,
-    preview: CombatPreview
+    preview: CombatPreview,
+    isOverview: boolean = false
   ): void {
     const label = formatCompactDamageBadge(preview);
     const textColor = SEVERITY_COLORS[preview.severity];
     const borderColor = SEVERITY_BORDERS[preview.severity];
 
     const ts = this.tileSize;
-    const fontSize = Math.max(10, Math.round(ts * 0.27));
+    const fontSize = Math.max(10, Math.round(ts * (isOverview ? 0.34 : 0.27)));
     ctx.save();
     ctx.font = `700 ${fontSize}px ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace`;
     ctx.textBaseline = 'middle';
@@ -2896,32 +3986,17 @@ export class CanvasRenderer {
     const padX = Math.max(3, Math.round(ts * 0.085));
     const pillH = Math.max(13, Math.round(fontSize + Math.max(4, ts * 0.085)));
     const pillW = Math.min(
-      Math.round(ts * 0.94),
+      Math.round(ts * 0.96),
       Math.max(pillH, Math.ceil(measured.width) + padX * 2)
     );
 
-    const margin = Math.max(2, Math.round(ts * 0.035));
+    const margin = Math.max(2, Math.round(ts * 0.03));
     const pillX = Math.round((gx + 1) * ts - pillW - margin);
     const pillY = Math.round((gy + 1) * ts - pillH - margin);
     const r = Math.max(3, Math.round(ts * 0.06));
 
     ctx.fillStyle = 'rgba(11, 10, 14, 0.92)';
-    ctx.beginPath();
-    ctx.moveTo(pillX + r, pillY);
-    ctx.lineTo(pillX + pillW - r, pillY);
-    ctx.quadraticCurveTo(pillX + pillW, pillY, pillX + pillW, pillY + r);
-    ctx.lineTo(pillX + pillW, pillY + pillH - r);
-    ctx.quadraticCurveTo(
-      pillX + pillW,
-      pillY + pillH,
-      pillX + pillW - r,
-      pillY + pillH
-    );
-    ctx.lineTo(pillX + r, pillY + pillH);
-    ctx.quadraticCurveTo(pillX, pillY + pillH, pillX, pillY + pillH - r);
-    ctx.lineTo(pillX, pillY + r);
-    ctx.quadraticCurveTo(pillX, pillY, pillX + r, pillY);
-    ctx.closePath();
+    this.traceRoundedRect(ctx, pillX, pillY, pillW, pillH, r);
     ctx.fill();
 
     ctx.strokeStyle = borderColor;
@@ -2940,13 +4015,15 @@ export class CanvasRenderer {
 
   private drawFloatingPopups(
     ctx: CanvasRenderingContext2D,
-    canvasSize: number,
+    minX: number,
+    maxX: number,
+    minY: number,
     t: number
   ): void {
     if (this.popups.length === 0) return;
     const baseFontSize = Math.max(12, Math.round(this.tileSize * 0.29));
     const edgeMargin = Math.max(8, Math.round(this.tileSize * 0.16));
-    const minTopY = Math.max(14, Math.round(this.tileSize * 0.3));
+    const topPad = Math.max(14, Math.round(this.tileSize * 0.3));
     const strokeW = Math.max(3.5, Math.round(this.tileSize * 0.075));
     ctx.save();
     ctx.textAlign = 'center';
@@ -2964,8 +4041,8 @@ export class CanvasRenderer {
 
       const rawX = (p.x + 0.5) * this.tileSize;
       const halfW = ctx.measureText(p.text).width * 0.5 + edgeMargin;
-      const clampedX = Math.max(halfW, Math.min(canvasSize - halfW, rawX));
-      const drawY = Math.max(minTopY, (p.y + 0.22) * this.tileSize - rise);
+      const clampedX = Math.max(minX + halfW, Math.min(maxX - halfW, rawX));
+      const drawY = Math.max(minY + topPad, (p.y + 0.22) * this.tileSize - rise);
 
       ctx.globalAlpha = alpha;
       ctx.lineWidth = strokeW;

@@ -1,7 +1,9 @@
 /**
- * 《微光魔塔》(Tower of Ember) — Core Deterministic Game State Machine
+ * 《微光魔塔》(Tower of Ember) — Core Deterministic Game State Machine (v4: 50F × 17×17)
  * Headless (zero DOM dependency) so both browser UI and Node/Vitest walkthrough tests
- * run through the exact same rules, combat math, 6-stage Hero Ascension, undo, and save/load logic.
+ * run through the exact same rules, dual-difficulty combat math, 8 monster traits,
+ * 6-stage Hero Ascension, pressure plates, hazard terrains, aura drain, Shadow Bombs,
+ * Symmetric Warp Feathers, BFS safe pathfinding, undo, and v2 save/load logic.
  */
 
 import {
@@ -20,27 +22,37 @@ import {
   serializeGameState,
 } from './saveManager';
 import {
+  DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
   GRID_SIZE,
   HERO_RANKS,
   computeHeroLevel,
   computeHeroRank,
-  getHeroClassDef,
+  getDifficultyDef,
+  getEffectiveClassNumbers,
+  getEffectiveMonster,
+  getEffectiveRankPostKillHeal,
   getHeroRankDef,
   getNextHeroRankProgress,
+  isValidDifficulty,
   isValidHeroClass,
   type BaseTileType,
   type BossBattleTranscript,
   type CellData,
+  type CellHazardSource,
+  type CellStepHazard,
   type ClearGrade,
   type CombatPreview,
   type DialogueNode,
+  type DifficultyDef,
+  type DifficultyMode,
   type Direction,
   type EffectiveShopOption,
   type EndingId,
   type EndingResult,
   type FloorData,
   type FloorMonsterEntry,
+  type FloorSummary,
   type GameActionResult,
   type GameContent,
   type GameEvent,
@@ -60,6 +72,7 @@ import {
   type SaveSlotMeta,
   type ShopDefinition,
   type StateListener,
+  type WarpTargetPreview,
 } from './types';
 
 export const DEFAULT_INITIAL_PLAYER: PlayerStats = {
@@ -77,6 +90,10 @@ export const DEFAULT_INITIAL_PLAYER: PlayerStats = {
   hasSilverCross: false,
   pickaxes: 0,
   holyWaters: 0,
+  bombs: 0,
+  warpFeathers: 0,
+  hasFrostCharm: false,
+  hasFlameCharm: false,
 };
 
 export interface GameEngineOptions {
@@ -86,6 +103,8 @@ export interface GameEngineOptions {
   maxUndoSteps?: number;
   /** Starting Hero Class (default: 'paladin') */
   heroClass?: HeroClassId;
+  /** Starting Difficulty Mode (default: 'classic') */
+  difficulty?: DifficultyMode;
 }
 
 const DIRECTION_DELTAS: Record<Direction, GridPos> = {
@@ -97,6 +116,9 @@ const DIRECTION_DELTAS: Record<Direction, GridPos> = {
 
 const ALL_DIRECTIONS: readonly Direction[] = ['up', 'down', 'left', 'right'];
 
+const DEFAULT_FROST_DAMAGE = 80;
+const DEFAULT_LAVA_DAMAGE = 160;
+
 const KEY_LABELS: Record<keyof KeyInventory, string> = {
   yellow: '黄',
   blue: '蓝',
@@ -107,17 +129,29 @@ const ENDING_COPY: Record<EndingId, { title: string; epilogue: string }> = {
   seal: {
     title: '重铸封印 · 守护结局',
     epilogue:
-      '你承接了初代骑士的遗志，以微光圣剑与圣银之印重铸黑曜高塔的千年结界。初源魔影再度沉眠于星辉之下，公主得以安然归返人间，而你的名字作为新的守塔人被铭刻进王国的微光史诗。',
+      '你承接了初代骑士的遗志，以终焉圣剑与圣银之印重铸星渊高塔的千年结界。初源魔影再度沉眠于星辉之下，CC 得以安然归返人间，而你的名字作为新的守塔人被铭刻进微光史诗。',
   },
   dawn: {
     title: '斩断宿命 · 破晓结局',
     epilogue:
-      '你拒绝了无尽的轮回，与公主并肩点燃圣光，将初源魔影连同千年宿命彻底焚尽。黑曜高塔在黎明的钟声中崩塌消散，微光化作新纪元的晨曦，洒满重获自由的王都。',
+      '你拒绝了无尽的轮回，与 CC 并肩点燃微光圣焰，将初源魔影连同千年宿命彻底焚尽。星渊高塔在黎明的钟声中化作流光消散，你与 CC 携手迎向重获自由的破晓新纪元。',
   },
 };
 
 function isInBounds(x: number, y: number): boolean {
   return x >= 0 && x < GRID_SIZE && y >= 0 && y < GRID_SIZE;
+}
+
+function isWalkableTile(tile: BaseTileType): boolean {
+  return (
+    tile === 'floor' ||
+    tile === 'plate' ||
+    tile === 'plate_active' ||
+    tile === 'terrain_frost' ||
+    tile === 'terrain_lava' ||
+    tile === 'stairs_up' ||
+    tile === 'stairs_down'
+  );
 }
 
 function getSecretKey(floor: number, x: number, y: number, cell: CellData): string {
@@ -140,13 +174,30 @@ function countTotalSecrets(floors: Record<number, FloorData>): number {
   return keys.size;
 }
 
+function cloneFloorData(floorData: FloorData): FloorData {
+  const rows = floorData.grid.length;
+  const grid: CellData[][] = new Array(rows);
+  for (let y = 0; y < rows; y++) {
+    const srcRow = floorData.grid[y];
+    const cols = srcRow.length;
+    const dstRow: CellData[] = new Array(cols);
+    for (let x = 0; x < cols; x++) {
+      dstRow[x] = { ...srcRow[x] };
+    }
+    grid[y] = dstRow;
+  }
+  return {
+    ...floorData,
+    grid,
+    downSpawn: { ...floorData.downSpawn },
+    upSpawn: { ...floorData.upSpawn },
+  };
+}
+
 function cloneFloorsMap(floorList: FloorData[]): Record<number, FloorData> {
   const map: Record<number, FloorData> = {};
   for (const floorData of floorList) {
-    map[floorData.floor] =
-      typeof structuredClone === 'function'
-        ? structuredClone(floorData)
-        : (JSON.parse(JSON.stringify(floorData)) as FloorData);
+    map[floorData.floor] = cloneFloorData(floorData);
   }
   return map;
 }
@@ -166,17 +217,24 @@ function isLegacyDefaultStats(overrides?: Partial<PlayerStats>): boolean {
 
 function createInitialPlayer(
   heroClass: HeroClassId,
+  difficulty: DifficultyMode,
   overrides?: Partial<PlayerStats>,
   preferClassStartingStats: boolean = false,
 ): PlayerStats {
-  const cls = getHeroClassDef(heroClass);
+  const cls = getEffectiveClassNumbers(heroClass, difficulty);
+  const diffDef = getDifficultyDef(difficulty);
+  const startKeys: KeyInventory = {
+    yellow: cls.startingStats.keys.yellow + diffDef.extraStartKeys.yellow,
+    blue: cls.startingStats.keys.blue + diffDef.extraStartKeys.blue,
+    red: cls.startingStats.keys.red + diffDef.extraStartKeys.red,
+  };
   const classBase: PlayerStats = {
     ...DEFAULT_INITIAL_PLAYER,
     heroClass: cls.id,
     hp: cls.startingStats.hp,
     atk: cls.startingStats.atk,
     def: cls.startingStats.def,
-    keys: { ...cls.startingStats.keys },
+    keys: startKeys,
   };
 
   if (!overrides) {
@@ -196,7 +254,7 @@ function createInitialPlayer(
       ...classBase,
       ...nonStatOverrides,
       heroClass: cls.id,
-      keys: { ...classBase.keys },
+      keys: { ...startKeys },
     };
   }
 
@@ -205,7 +263,7 @@ function createInitialPlayer(
     ...overrides,
     heroClass: cls.id,
     keys: {
-      ...classBase.keys,
+      ...startKeys,
       ...(overrides.keys ?? {}),
     },
   };
@@ -217,6 +275,7 @@ export class GameEngine {
   private readonly autoSaveOnFloorChange: boolean;
   private readonly maxUndoSteps: number;
   private defaultHeroClass: HeroClassId;
+  private defaultDifficulty: DifficultyMode;
 
   private state: GameState;
   private undoStack: GameState[] = [];
@@ -232,11 +291,15 @@ export class GameEngine {
       : isValidHeroClass(content.initialPlayer?.heroClass)
         ? content.initialPlayer.heroClass
         : DEFAULT_HERO_CLASS;
-    this.state = this.buildInitialState(undefined, false);
+    this.defaultDifficulty = isValidDifficulty(options.difficulty)
+      ? options.difficulty
+      : DEFAULT_DIFFICULTY;
+    this.state = this.buildInitialState(undefined, undefined, false);
   }
 
   private buildInitialState(
     explicitClass?: HeroClassId,
+    explicitDifficulty?: DifficultyMode,
     pureClassRun: boolean = false,
   ): GameState {
     const floors = cloneFloorsMap(this.content.floors);
@@ -245,16 +308,23 @@ export class GameEngine {
     const floorNum = startFloorData ? startFloorData.floor : startFloor;
     const startPos = startFloorData
       ? { ...startFloorData.downSpawn }
-      : { x: 5, y: 9 };
+      : { x: 8, y: 14 };
     const resolvedClass: HeroClassId = isValidHeroClass(explicitClass)
       ? explicitClass
       : this.defaultHeroClass;
+    const resolvedDifficulty: DifficultyMode = isValidDifficulty(
+      explicitDifficulty,
+    )
+      ? explicitDifficulty
+      : this.defaultDifficulty;
+
     const initialPlayer = pureClassRun
-      ? createInitialPlayer(resolvedClass)
+      ? createInitialPlayer(resolvedClass, resolvedDifficulty)
       : createInitialPlayer(
           resolvedClass,
+          resolvedDifficulty,
           this.content.initialPlayer,
-          explicitClass !== undefined,
+          explicitClass !== undefined || explicitDifficulty !== undefined,
         );
 
     return {
@@ -264,6 +334,7 @@ export class GameEngine {
       playerPos: startPos,
       playerFacing: 'up',
       player: initialPlayer,
+      difficulty: resolvedDifficulty,
       floors,
       storyFlags: {},
       shopCounts: {},
@@ -271,6 +342,8 @@ export class GameEngine {
       discoveredSecrets: [],
       totalSecrets: countTotalSecrets(floors),
       steps: 0,
+      bombsUsed: 0,
+      warpsUsed: 0,
       highestRankReached: computeHeroRank(initialPlayer),
       highestLevelReached: computeHeroLevel(initialPlayer),
       activeDialogueId: null,
@@ -323,6 +396,11 @@ export class GameEngine {
     return this.content.monsters[id];
   }
 
+  getEffectiveMonsterDef(id: MonsterId): MonsterDef | undefined {
+    const raw = this.content.monsters[id];
+    return raw ? getEffectiveMonster(raw, this.state.difficulty) : undefined;
+  }
+
   getItemDef(id: ItemId) {
     return this.content.items[id];
   }
@@ -341,6 +419,16 @@ export class GameEngine {
     return this.content.shops[shopId] ?? null;
   }
 
+  getDifficulty(): DifficultyMode {
+    return isValidDifficulty(this.state.difficulty)
+      ? this.state.difficulty
+      : DEFAULT_DIFFICULTY;
+  }
+
+  getDifficultyDef(): DifficultyDef {
+    return getDifficultyDef(this.getDifficulty());
+  }
+
   getHeroClass(): HeroClassId {
     return isValidHeroClass(this.state.player.heroClass)
       ? this.state.player.heroClass
@@ -348,7 +436,7 @@ export class GameEngine {
   }
 
   getHeroClassDef(): HeroClassDef {
-    return getHeroClassDef(this.getHeroClass());
+    return getEffectiveClassNumbers(this.getHeroClass(), this.getDifficulty());
   }
 
   getHeroRank(): HeroRank {
@@ -372,7 +460,11 @@ export class GameEngine {
     if (!monster) {
       throw new Error(`Unknown monsterId: ${monsterId}`);
     }
-    return calculateCombatPreview(this.state.player, monster);
+    return calculateCombatPreview(
+      this.state.player,
+      monster,
+      this.getDifficulty(),
+    );
   }
 
   getBossBattleTranscript(monsterId: MonsterId): BossBattleTranscript {
@@ -380,7 +472,390 @@ export class GameEngine {
     if (!monster) {
       throw new Error(`Unknown monsterId: ${monsterId}`);
     }
-    return buildBossBattleTranscript(this.state.player, monster);
+    return buildBossBattleTranscript(
+      this.state.player,
+      monster,
+      this.getDifficulty(),
+    );
+  }
+
+  /**
+   * Computes exact deterministic hazard damage incurred by stepping onto `(x, y)` on `floor`.
+   * Accounts for `terrain_frost` (negated by `hasFrostCharm`), `terrain_lava` (negated by `hasFlameCharm`),
+   * and orthogonal living `aura_drain` monsters (scaled by DifficultyMode).
+   */
+  getCellStepHazard(
+    x: number,
+    y: number,
+    floor: number = this.state.floor,
+  ): CellStepHazard {
+    const empty: CellStepHazard = {
+      terrainDmg: 0,
+      auraDmg: 0,
+      totalDmg: 0,
+      sources: [],
+    };
+    if (!isInBounds(x, y)) return empty;
+    const floorData = this.state.floors[floor];
+    if (!floorData) return empty;
+    const cell = floorData.grid[y]?.[x];
+    if (!cell || !isWalkableTile(cell.tile) || cell.monsterId || cell.npcId) {
+      return empty;
+    }
+
+    let terrainDmg = 0;
+    let auraDmg = 0;
+    const sources: CellHazardSource[] = [];
+
+    if (cell.tile === 'terrain_frost' && !this.state.player.hasFrostCharm) {
+      const dmg = Math.max(0, cell.terrainDamage ?? DEFAULT_FROST_DAMAGE);
+      if (dmg > 0) {
+        terrainDmg += dmg;
+        sources.push({
+          type: 'terrain_frost',
+          damage: dmg,
+          label: '寒冰地形',
+        });
+      }
+    } else if (
+      cell.tile === 'terrain_lava' &&
+      !this.state.player.hasFlameCharm
+    ) {
+      const dmg = Math.max(0, cell.terrainDamage ?? DEFAULT_LAVA_DAMAGE);
+      if (dmg > 0) {
+        terrainDmg += dmg;
+        sources.push({
+          type: 'terrain_lava',
+          damage: dmg,
+          label: '熔岩地形',
+        });
+      }
+    }
+
+    const diff = this.getDifficulty();
+    for (const dir of ALL_DIRECTIONS) {
+      const nx = x + DIRECTION_DELTAS[dir].x;
+      const ny = y + DIRECTION_DELTAS[dir].y;
+      if (!isInBounds(nx, ny)) continue;
+      const neighbor = floorData.grid[ny]?.[nx];
+      if (!neighbor?.monsterId) continue;
+      const rawMonster = this.content.monsters[neighbor.monsterId];
+      if (!rawMonster || !rawMonster.traits.includes('aura_drain')) continue;
+      const effMonster = getEffectiveMonster(rawMonster, diff);
+      const dmg = Math.max(0, effMonster.auraDamage ?? 0);
+      if (dmg > 0) {
+        auraDmg += dmg;
+        sources.push({
+          type: 'aura_drain',
+          damage: dmg,
+          label: `${effMonster.name}·领域`,
+          monsterId: effMonster.id,
+          pos: { x: nx, y: ny },
+        });
+      }
+    }
+
+    return {
+      terrainDmg,
+      auraDmg,
+      totalDmg: terrainDmg + auraDmg,
+      sources,
+    };
+  }
+
+  /**
+   * Computes symmetric Warp Feather destination `(GRID_SIZE - 1 - x, GRID_SIZE - 1 - y)`
+   * and whether the player can safely land there.
+   */
+  getWarpFeatherTarget(): WarpTargetPreview {
+    const from: GridPos = { ...this.state.playerPos };
+    const to: GridPos = {
+      x: GRID_SIZE - 1 - from.x,
+      y: GRID_SIZE - 1 - from.y,
+    };
+    const emptyHazard: CellStepHazard = {
+      terrainDmg: 0,
+      auraDmg: 0,
+      totalDmg: 0,
+      sources: [],
+    };
+
+    const currentFloor = this.getCurrentFloor();
+    if (currentFloor) {
+      for (let y = 0; y < currentFloor.grid.length; y++) {
+        const row = currentFloor.grid[y];
+        for (let x = 0; x < row.length; x++) {
+          const mId = row[x].monsterId;
+          if (!mId) continue;
+          const monster = this.content.monsters[mId];
+          if (monster && monster.tags.includes('boss')) {
+            return {
+              from,
+              to,
+              valid: false,
+              reason: '首领威压封锁了空间，击败本层 Boss 后方可使用对称飞羽',
+              hazard: emptyHazard,
+            };
+          }
+        }
+      }
+    }
+
+    if (to.x === from.x && to.y === from.y) {
+      return {
+        from,
+        to,
+        valid: false,
+        reason: '你正位于地图正中心，对称落点与当前位置重合',
+        hazard: emptyHazard,
+      };
+    }
+
+    const destCell = this.getCell(to.x, to.y);
+    if (!destCell) {
+      return {
+        from,
+        to,
+        valid: false,
+        reason: '对称落点超出地图边界',
+        hazard: emptyHazard,
+      };
+    }
+
+    if (destCell.monsterId) {
+      return {
+        from,
+        to,
+        valid: false,
+        reason: '对称落点被怪物占据，无法着陆',
+        hazard: emptyHazard,
+      };
+    }
+
+    if (destCell.npcId) {
+      return {
+        from,
+        to,
+        valid: false,
+        reason: '对称落点被人物占据，无法着陆',
+        hazard: emptyHazard,
+      };
+    }
+
+    if (!isWalkableTile(destCell.tile)) {
+      return {
+        from,
+        to,
+        valid: false,
+        reason: '对称落点为墙体或大门，无法着陆',
+        hazard: emptyHazard,
+      };
+    }
+
+    const hazard = this.getCellStepHazard(to.x, to.y, this.state.floor);
+    if (hazard.totalDmg > 0 && this.state.player.hp <= hazard.totalDmg) {
+      return {
+        from,
+        to,
+        valid: false,
+        reason: `对称落点存在致命伤害（-${hazard.totalDmg}），当前生命不足`,
+        hazard,
+      };
+    }
+
+    return {
+      from,
+      to,
+      valid: true,
+      hazard,
+    };
+  }
+
+  /**
+   * Finds shortest zero-hazard cardinal path on the current floor from `playerPos`
+   * to `(targetX, targetY)`, avoiding monsters, NPCs, locked doors, hazards, and
+   * intermediate stairs tiles. Returns `Direction[]` or `null` if unreachable.
+   */
+  findSafePath(targetX: number, targetY: number): Direction[] | null {
+    if (
+      this.state.ending ||
+      this.state.activeDialogueId ||
+      this.state.activeShopId
+    ) {
+      return null;
+    }
+    if (!isInBounds(targetX, targetY)) return null;
+
+    const start = this.state.playerPos;
+    if (start.x === targetX && start.y === targetY) {
+      return [];
+    }
+
+    const floorData = this.getCurrentFloor();
+    if (!floorData) return null;
+
+    const targetCell = floorData.grid[targetY]?.[targetX];
+    if (
+      !targetCell ||
+      !isWalkableTile(targetCell.tile) ||
+      targetCell.monsterId ||
+      targetCell.npcId
+    ) {
+      return null;
+    }
+    if (this.getCellStepHazard(targetX, targetY, this.state.floor).totalDmg > 0) {
+      return null;
+    }
+
+    const encode = (x: number, y: number) => y * GRID_SIZE + x;
+    const startKey = encode(start.x, start.y);
+    const targetKey = encode(targetX, targetY);
+
+    const visited = new Uint8Array(GRID_SIZE * GRID_SIZE);
+    const parentPos = new Int16Array(GRID_SIZE * GRID_SIZE).fill(-1);
+    const parentDir: Array<Direction | null> = new Array(
+      GRID_SIZE * GRID_SIZE,
+    ).fill(null);
+
+    const queueX: number[] = [start.x];
+    const queueY: number[] = [start.y];
+    let head = 0;
+    visited[startKey] = 1;
+
+    while (head < queueX.length) {
+      const cx = queueX[head];
+      const cy = queueY[head];
+      head += 1;
+      const curKey = encode(cx, cy);
+
+      if (curKey === targetKey) {
+        const path: Direction[] = [];
+        let k = targetKey;
+        while (k !== startKey) {
+          const dir = parentDir[k];
+          if (!dir) return null;
+          path.push(dir);
+          k = parentPos[k];
+        }
+        path.reverse();
+        return path;
+      }
+
+      for (const dir of ALL_DIRECTIONS) {
+        const nx = cx + DIRECTION_DELTAS[dir].x;
+        const ny = cy + DIRECTION_DELTAS[dir].y;
+        if (!isInBounds(nx, ny)) continue;
+        const nextKey = encode(nx, ny);
+        if (visited[nextKey]) continue;
+
+        const cell = floorData.grid[ny]?.[nx];
+        if (
+          !cell ||
+          !isWalkableTile(cell.tile) ||
+          cell.monsterId ||
+          cell.npcId
+        ) {
+          continue;
+        }
+        // Do not accidentally transit through stairs on the way to another tile
+        if (
+          nextKey !== targetKey &&
+          (cell.tile === 'stairs_up' || cell.tile === 'stairs_down')
+        ) {
+          continue;
+        }
+        if (this.getCellStepHazard(nx, ny, this.state.floor).totalDmg > 0) {
+          continue;
+        }
+
+        visited[nextKey] = 1;
+        parentPos[nextKey] = curKey;
+        parentDir[nextKey] = dir;
+        queueX.push(nx);
+        queueY.push(ny);
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Returns remaining monsters, bosses, gems, keys, potions, relics, and fair secrets
+   * on the given floor for the 50F 5-Act Teleporter Intel modal.
+   */
+  getFloorSummary(floorNum: number): FloorSummary | null {
+    const floorData = this.state.floors[floorNum];
+    if (!floorData) return null;
+
+    const visited = this.state.visitedFloors.includes(floorNum);
+    let monstersLeft = 0;
+    let bossLeft = false;
+    let gemsLeft = 0;
+    let keysLeft = 0;
+    let potionsLeft = 0;
+    let relicsLeft = 0;
+    let secretsLeft = 0;
+
+    for (let y = 0; y < floorData.grid.length; y++) {
+      const row = floorData.grid[y];
+      for (let x = 0; x < row.length; x++) {
+        const cell = row[x];
+        if (cell.tile === 'wall_cracked') {
+          secretsLeft += 1;
+        }
+        if (cell.monsterId) {
+          monstersLeft += 1;
+          const m = this.content.monsters[cell.monsterId];
+          if (m && (m.tags.includes('boss') || m.tags.includes('miniboss'))) {
+            bossLeft = true;
+          }
+        }
+        if (cell.itemId) {
+          const item = this.content.items[cell.itemId];
+          const cat = item?.category;
+          if (cat === 'gem') {
+            gemsLeft += 1;
+          } else if (cat === 'key') {
+            keysLeft += 1;
+          } else if (cat === 'potion') {
+            potionsLeft += 1;
+          } else if (
+            cat === 'sword' ||
+            cat === 'shield' ||
+            cat === 'special' ||
+            cat === 'consumable'
+          ) {
+            relicsLeft += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      floor: floorData.floor,
+      title: floorData.title,
+      theme: floorData.theme,
+      visited,
+      monstersLeft,
+      bossLeft,
+      gemsLeft,
+      keysLeft,
+      potionsLeft,
+      relicsLeft,
+      secretsLeft,
+    };
+  }
+
+  getAllFloorSummaries(): FloorSummary[] {
+    const floorNums = Object.keys(this.state.floors)
+      .map(Number)
+      .sort((a, b) => a - b);
+    const out: FloorSummary[] = [];
+    for (const f of floorNums) {
+      const summary = this.getFloorSummary(f);
+      if (summary) out.push(summary);
+    }
+    return out;
   }
 
   /**
@@ -401,14 +876,15 @@ export class GameEngine {
       }
     }
 
+    const diff = this.getDifficulty();
     const entries: FloorMonsterEntry[] = [];
     for (const [mId, count] of counts.entries()) {
       const monster = this.content.monsters[mId];
       if (!monster) continue;
       entries.push({
-        monster,
+        monster: getEffectiveMonster(monster, diff),
         count,
-        preview: calculateCombatPreview(this.state.player, monster),
+        preview: calculateCombatPreview(this.state.player, monster, diff),
       });
     }
 
@@ -434,6 +910,56 @@ export class GameEngine {
 
   canUndo(): boolean {
     return this.undoStack.length > 0;
+  }
+
+  private createUndoSnapshot(overrideFacing?: Direction): GameState {
+    const s = this.state;
+    return {
+      ...s,
+      playerFacing: overrideFacing ?? s.playerFacing,
+      visitedFloors: [...s.visitedFloors],
+      playerPos: { ...s.playerPos },
+      player: {
+        ...s.player,
+        keys: { ...s.player.keys },
+      },
+      // Copy-on-Write: share immutable FloorData references; detachFloorForWrite clones on mutation
+      floors: { ...s.floors },
+      storyFlags: { ...s.storyFlags },
+      shopCounts: { ...s.shopCounts },
+      shopOptionCounts: { ...s.shopOptionCounts },
+      discoveredSecrets: [...s.discoveredSecrets],
+      activeNpcPos: s.activeNpcPos ? { ...s.activeNpcPos } : null,
+      ending: s.ending ? { ...s.ending } : null,
+    };
+  }
+
+  private detachFloorForWrite(floorNum: number): FloorData {
+    const current = this.state.floors[floorNum];
+    if (!current) {
+      throw new Error(`Missing floor ${floorNum}`);
+    }
+    let shared = false;
+    for (let i = 0; i < this.undoStack.length; i++) {
+      if (this.undoStack[i].floors[floorNum] === current) {
+        shared = true;
+        break;
+      }
+    }
+    if (!shared) {
+      return current;
+    }
+    const copy = cloneFloorData(current);
+    this.state.floors[floorNum] = copy;
+    return copy;
+  }
+
+  private getMutableCell(
+    x: number,
+    y: number,
+    floorNum: number = this.state.floor,
+  ): CellData {
+    return this.detachFloorForWrite(floorNum).grid[y][x];
   }
 
   private pushUndoSnapshot(snapshot: GameState): void {
@@ -480,11 +1006,13 @@ export class GameEngine {
 
     if (rankedUp) {
       const rankDef = HERO_RANKS[newRank];
+      const diff = this.getDifficulty();
       const cls = this.getHeroClassDef();
       this.state.highestRankReached = newRank;
 
+      const baseRankHeal = getEffectiveRankPostKillHeal(newRank, diff);
       const effectivePostKillHeal = Math.round(
-        rankDef.postKillHeal * cls.postKillHealMult,
+        baseRankHeal * cls.postKillHealMult,
       );
       const perks: string[] = [];
       if (rankDef.flatBonusDmg > 0) perks.push(`锋芒+${rankDef.flatBonusDmg}`);
@@ -526,6 +1054,113 @@ export class GameEngine {
   }
 
   // ---------------------------------------------------------------------------
+  // Hazard & Pressure Plate Resolution Helpers
+  // ---------------------------------------------------------------------------
+
+  private applyNonFatalStepHazard(
+    hazard: CellStepHazard,
+    pos: GridPos,
+    events: GameEvent[],
+  ): void {
+    if (hazard.totalDmg <= 0) return;
+    this.state.player.hp -= hazard.totalDmg;
+    const labels = hazard.sources.map((s) => `${s.label} -${s.damage}`).join('，');
+    const msg = `受到环境/领域伤害 ${hazard.totalDmg}（${labels}）`;
+    this.state.lastMessage = msg;
+    events.push(
+      {
+        type: 'hazard_damage',
+        pos,
+        terrainDmg: hazard.terrainDmg,
+        auraDmg: hazard.auraDmg,
+        totalDmg: hazard.totalDmg,
+      },
+      {
+        type: 'visual_fx',
+        fx: {
+          sfx: 'terrain_hurt',
+          hitFlash: pos,
+          floatingText: {
+            x: pos.x,
+            y: pos.y,
+            text: `-${hazard.totalDmg}`,
+            color: '#fb7185',
+          },
+          screenShake: { intensity: 3, durationMs: 120 },
+        },
+      },
+    );
+  }
+
+  private triggerPlateIfPresent(
+    cell: CellData,
+    pos: GridPos,
+    events: GameEvent[],
+  ): void {
+    if (cell.tile !== 'plate') return;
+    if (!this.state.floors[this.state.floor]) return;
+
+    const floorData = this.detachFloorForWrite(this.state.floor);
+    const plateCell = floorData.grid[pos.y][pos.x];
+    plateCell.tile = 'plate_active';
+    const plateId = plateCell.plateId;
+    const openedGates: GridPos[] = [];
+
+    for (let y = 0; y < floorData.grid.length; y++) {
+      const row = floorData.grid[y];
+      for (let x = 0; x < row.length; x++) {
+        const candidate = row[x];
+        if (candidate.tile !== 'door_gate') continue;
+        const matches = plateId
+          ? candidate.plateId === plateId
+          : !candidate.plateId;
+        if (matches) {
+          candidate.tile = 'floor';
+          openedGates.push({ x, y });
+          events.push({
+            type: 'door_open',
+            pos: { x, y },
+            doorType: 'door_gate',
+          });
+        }
+      }
+    }
+
+    const msg =
+      openedGates.length > 0
+        ? `踩下压力板，远处 ${openedGates.length} 扇机关铁栅门轰然开启！`
+        : '踩下压力板，石板发出清脆机括声。';
+    this.state.lastMessage = msg;
+
+    events.push(
+      {
+        type: 'plate_triggered',
+        pos,
+        plateId: plateId ?? '',
+        openedGates,
+      },
+      { type: 'toast', message: msg, tone: 'success' },
+      {
+        type: 'visual_fx',
+        fx: {
+          sfx: 'plate',
+          floatingText: {
+            x: pos.x,
+            y: pos.y,
+            text: '机关开启!',
+            color: '#fbbf24',
+          },
+          screenShake: { intensity: 4, durationMs: 180 },
+          plateTriggered: {
+            platePos: { ...pos },
+            gatePositions: openedGates,
+          },
+        },
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // Movement & Core Interaction
   // ---------------------------------------------------------------------------
 
@@ -545,7 +1180,6 @@ export class GameEngine {
     }
 
     const prevFacing = this.state.playerFacing;
-    const preSnapshot = cloneGameState(this.state);
     this.state.playerFacing = dir;
 
     const delta = DIRECTION_DELTAS[dir];
@@ -568,7 +1202,7 @@ export class GameEngine {
 
     // 1. Monster Combat (in-place bump-to-fight)
     if (targetCell.monsterId) {
-      return this.handleMonsterBump(targetCell, targetPos, preSnapshot, events);
+      return this.handleMonsterBump(targetCell, targetPos, prevFacing, events);
     }
 
     // 2. NPC Interaction (in-place bump-to-talk/trade)
@@ -578,9 +1212,9 @@ export class GameEngine {
 
     // 3. Fair Cracked Secret Wall (reveals into floor on bump)
     if (targetCell.tile === 'wall_cracked') {
-      this.pushUndoSnapshot(preSnapshot);
+      this.pushUndoSnapshot(this.createUndoSnapshot(prevFacing));
       const secretKey = getSecretKey(this.state.floor, nx, ny, targetCell);
-      targetCell.tile = 'floor';
+      this.getMutableCell(nx, ny).tile = 'floor';
       if (!this.state.discoveredSecrets.includes(secretKey)) {
         this.state.discoveredSecrets.push(secretKey);
       }
@@ -641,18 +1275,48 @@ export class GameEngine {
       return { ok: false, events, state: this.state, message: reason };
     }
 
-    // 6. Doors (Yellow / Blue / Red / Special)
+    // 6. Doors (Yellow / Blue / Red / Special / Gate)
     if (
       targetCell.tile === 'door_yellow' ||
       targetCell.tile === 'door_blue' ||
       targetCell.tile === 'door_red' ||
-      targetCell.tile === 'door_special'
+      targetCell.tile === 'door_special' ||
+      targetCell.tile === 'door_gate'
     ) {
-      return this.handleDoorBump(targetCell, targetPos, preSnapshot, events);
+      return this.handleDoorBump(targetCell, targetPos, prevFacing, events);
     }
 
-    // 7. Walkable Floor / Stairs
-    this.pushUndoSnapshot(preSnapshot);
+    // 7. Step Hazard Safety Check (terrain_frost / terrain_lava / aura_drain)
+    const hazard = this.getCellStepHazard(nx, ny, this.state.floor);
+    if (hazard.totalDmg > 0 && this.state.player.hp <= hazard.totalDmg) {
+      const reasons = hazard.sources
+        .map((s) => `${s.label}(-${s.damage})`)
+        .join(' + ');
+      const msg = `危险！踏入该格将承受 ${hazard.totalDmg} 点伤害【${reasons}】，生命不足！`;
+      this.state.lastMessage = msg;
+      events.push(
+        { type: 'bump_blocked', pos: targetPos, reason: msg },
+        { type: 'toast', message: msg, tone: 'danger' },
+        {
+          type: 'visual_fx',
+          fx: {
+            sfx: 'blocked',
+            floatingText: {
+              x: nx,
+              y: ny,
+              text: `致命 -${hazard.totalDmg}!`,
+              color: '#f87171',
+            },
+            screenShake: { intensity: 3, durationMs: 120 },
+          },
+        },
+      );
+      this.notify(events);
+      return { ok: false, events, state: this.state, message: msg };
+    }
+
+    // 8. Walkable Floor / Plate / Hazard Terrain / Stairs
+    this.pushUndoSnapshot(this.createUndoSnapshot(prevFacing));
     this.state.playerPos = targetPos;
     this.state.steps += 1;
 
@@ -661,10 +1325,20 @@ export class GameEngine {
       { type: 'visual_fx', fx: { sfx: 'step' } },
     );
 
+    // Apply non-fatal terrain + aura hazard damage
+    if (hazard.totalDmg > 0) {
+      this.applyNonFatalStepHazard(hazard, targetPos, events);
+    }
+
+    // Trigger pressure plate if stepping onto an unactivated plate
+    if (targetCell.tile === 'plate') {
+      this.triggerPlateIfPresent(targetCell, targetPos, events);
+    }
+
     // Pick up item on cell if present
     if (targetCell.itemId) {
       const itemId = targetCell.itemId;
-      targetCell.itemId = undefined;
+      this.getMutableCell(nx, ny).itemId = undefined;
       this.applyItemPickup(itemId, targetPos, events);
     }
 
@@ -708,7 +1382,7 @@ export class GameEngine {
   private handleMonsterBump(
     targetCell: CellData,
     targetPos: GridPos,
-    preSnapshot: GameState,
+    prevFacing: Direction,
     events: GameEvent[],
   ): GameActionResult {
     const monsterId = targetCell.monsterId!;
@@ -717,7 +1391,8 @@ export class GameEngine {
       return { ok: false, events, state: this.state, message: '未知怪物' };
     }
 
-    const preview = calculateCombatPreview(this.state.player, monster);
+    const diff = this.getDifficulty();
+    const preview = calculateCombatPreview(this.state.player, monster, diff);
 
     if (!preview.canWin) {
       const msg = getCombatBlockedReason(preview, monster);
@@ -750,8 +1425,9 @@ export class GameEngine {
     }
 
     // Winnable deterministic combat (survival guaranteed before postKillHeal)
-    this.pushUndoSnapshot(preSnapshot);
+    this.pushUndoSnapshot(this.createUndoSnapshot(prevFacing));
     const cls = this.getHeroClassDef();
+    const effMonster = getEffectiveMonster(monster, diff);
     const hpBefore = this.state.player.hp;
     const gainedGold =
       monster.gold > 0 ? Math.ceil(monster.gold * cls.goldMult) : 0;
@@ -762,11 +1438,12 @@ export class GameEngine {
       this.state.player.hp - preview.damage + preview.postKillHeal;
     this.state.player.gold += gainedGold;
     this.state.player.exp += gainedExp;
-    targetCell.monsterId = undefined;
+    this.getMutableCell(targetPos.x, targetPos.y).monsterId = undefined;
     this.state.steps += 1;
 
     const isBoss = monster.tags.includes('boss');
-    if (isBoss) {
+    const isMiniBoss = monster.tags.includes('miniboss');
+    if (isBoss || isMiniBoss) {
       this.state.storyFlags[`defeated_${monster.id}`] = true;
     }
     if (monster.onDefeatFlag) {
@@ -788,7 +1465,10 @@ export class GameEngine {
     this.state.lastMessage = msg;
 
     const heavyHit =
-      isBoss || preview.heroRank >= 3 || preview.damage >= hpBefore * 0.25;
+      isBoss ||
+      isMiniBoss ||
+      preview.heroRank >= 3 ||
+      preview.damage >= hpBefore * 0.25;
     events.push(
       {
         type: 'combat_win',
@@ -834,7 +1514,7 @@ export class GameEngine {
           isBoss,
           postKillHeal: preview.postKillHeal,
           killLeechHeal: preview.killLeechHeal,
-          damageDealt: monster.hp,
+          damageDealt: effMonster.hp,
         },
       },
     );
@@ -857,15 +1537,40 @@ export class GameEngine {
   private handleDoorBump(
     targetCell: CellData,
     targetPos: GridPos,
-    preSnapshot: GameState,
+    prevFacing: Direction,
     events: GameEvent[],
   ): GameActionResult {
     const doorType = targetCell.tile;
 
+    if (doorType === 'door_gate') {
+      const hint =
+        targetCell.gateHint ??
+        '沉重的机关铁栅门紧锁着，需踩下本层对应的压力板开启';
+      this.state.lastMessage = hint;
+      events.push(
+        { type: 'door_locked', pos: targetPos, doorType, message: hint },
+        { type: 'toast', message: hint, tone: 'warn' },
+        {
+          type: 'visual_fx',
+          fx: {
+            sfx: 'blocked',
+            floatingText: {
+              x: targetPos.x,
+              y: targetPos.y,
+              text: '需踩压板',
+              color: '#fbbf24',
+            },
+          },
+        },
+      );
+      this.notify(events);
+      return { ok: false, events, state: this.state, message: hint };
+    }
+
     if (doorType === 'door_special') {
       if (this.isSpecialDoorUnlocked(targetCell, this.getCurrentFloor())) {
-        this.pushUndoSnapshot(preSnapshot);
-        targetCell.tile = 'floor';
+        this.pushUndoSnapshot(this.createUndoSnapshot(prevFacing));
+        this.getMutableCell(targetPos.x, targetPos.y).tile = 'floor';
         this.state.steps += 1;
         const msg = '特殊封印门已开启！';
         this.state.lastMessage = msg;
@@ -933,9 +1638,9 @@ export class GameEngine {
       return { ok: false, events, state: this.state, message: msg };
     }
 
-    this.pushUndoSnapshot(preSnapshot);
+    this.pushUndoSnapshot(this.createUndoSnapshot(prevFacing));
     this.state.player.keys[keyColor] -= 1;
-    targetCell.tile = 'floor';
+    this.getMutableCell(targetPos.x, targetPos.y).tile = 'floor';
     this.state.steps += 1;
     const msg = `消耗 1 把${KEY_LABELS[keyColor]}钥匙，打开了大门`;
     this.state.lastMessage = msg;
@@ -1051,7 +1756,7 @@ export class GameEngine {
     floorNum: number,
     events: GameEvent[],
   ): void {
-    const floorData = this.state.floors[floorNum];
+    let floorData = this.state.floors[floorNum];
     if (!floorData) return;
 
     for (let y = 0; y < floorData.grid.length; y++) {
@@ -1059,7 +1764,8 @@ export class GameEngine {
         const cell = floorData.grid[y][x];
         if (cell.tile !== 'door_special') continue;
         if (this.isSpecialDoorUnlocked(cell, floorData)) {
-          cell.tile = 'floor';
+          floorData = this.detachFloorForWrite(floorNum);
+          floorData.grid[y][x].tile = 'floor';
           events.push(
             { type: 'door_open', pos: { x, y }, doorType: 'door_special' },
             {
@@ -1217,6 +1923,30 @@ export class GameEngine {
       floatText = '+1 圣水';
       floatColor = '#4ade80';
       sfx = 'pickup_equip';
+    } else if (itemId === 'bomb') {
+      this.state.player.bombs += 1;
+      message = '获得【暗影炸弹】！面对非 Boss 怪物按 [X] 可直接炸毁（无金币经验）';
+      floatText = '+1 暗影炸弹';
+      floatColor = '#fb923c';
+      sfx = 'pickup_equip';
+    } else if (itemId === 'warp_feather') {
+      this.state.player.warpFeathers += 1;
+      message = '获得【对称飞羽】！按 [C] 瞬移至本层中心对称坐标';
+      floatText = '+1 对称飞羽';
+      floatColor = '#38bdf8';
+      sfx = 'pickup_equip';
+    } else if (itemId === 'charm_frost') {
+      this.state.player.hasFrostCharm = true;
+      message = '获得【寒霜护符】！从此免疫所有寒冰地形伤害';
+      floatText = '寒霜护符!';
+      floatColor = '#7dd3fc';
+      sfx = 'pickup_equip';
+    } else if (itemId === 'charm_flame') {
+      this.state.player.hasFlameCharm = true;
+      message = '获得【火焰护符】！从此免疫所有熔岩地形伤害';
+      floatText = '火焰护符!';
+      floatColor = '#fb923c';
+      sfx = 'pickup_equip';
     }
 
     this.state.lastMessage = message;
@@ -1339,7 +2069,7 @@ export class GameEngine {
       return { ok: false, events, state: this.state, message: '你已经在本层了' };
     }
 
-    const preSnapshot = cloneGameState(this.state);
+    const preSnapshot = this.createUndoSnapshot();
     this.pushUndoSnapshot(preSnapshot);
     this.state.steps += 1;
 
@@ -1349,7 +2079,7 @@ export class GameEngine {
   }
 
   // ---------------------------------------------------------------------------
-  // Active Consumables: Holy Water & Pickaxe
+  // Active Consumables: Holy Water, Pickaxe, Shadow Bomb, Symmetric Warp Feather
   // ---------------------------------------------------------------------------
 
   useHolyWater(): GameActionResult {
@@ -1377,7 +2107,7 @@ export class GameEngine {
       return { ok: false, events, state: this.state, message: msg };
     }
 
-    const preSnapshot = cloneGameState(this.state);
+    const preSnapshot = this.createUndoSnapshot();
     this.pushUndoSnapshot(preSnapshot);
 
     const healAmount = calculateHolyWaterHeal(this.state.player);
@@ -1484,11 +2214,11 @@ export class GameEngine {
       return { ok: false, events, state: this.state, message: msg };
     }
 
-    const preSnapshot = cloneGameState(this.state);
+    const preSnapshot = this.createUndoSnapshot();
     this.pushUndoSnapshot(preSnapshot);
 
     const oldTile: BaseTileType = foundCell.tile;
-    foundCell.tile = 'floor';
+    this.getMutableCell(foundPos.x, foundPos.y).tile = 'floor';
     this.state.player.pickaxes -= 1;
     this.state.steps += 1;
 
@@ -1537,6 +2267,252 @@ export class GameEngine {
 
     this.notify(events);
     return { ok: true, events, state: this.state, message };
+  }
+
+  /**
+   * Shadow Bomb: destroys an adjacent non-Boss, non-MiniBoss monster without granting gold/exp.
+   */
+  useBomb(dir?: Direction): GameActionResult {
+    const events: GameEvent[] = [];
+
+    if (this.state.ending) {
+      return { ok: false, events, state: this.state, message: '旅程已终结' };
+    }
+    if (this.state.activeDialogueId || this.state.activeShopId) {
+      return {
+        ok: false,
+        events,
+        state: this.state,
+        message: '请先结束当前对话或交易',
+      };
+    }
+    if (this.state.player.bombs <= 0) {
+      const msg = '背包中没有【暗影炸弹】！';
+      this.state.lastMessage = msg;
+      events.push(
+        { type: 'toast', message: msg, tone: 'warn' },
+        { type: 'visual_fx', fx: { sfx: 'blocked' } },
+      );
+      this.notify(events);
+      return { ok: false, events, state: this.state, message: msg };
+    }
+
+    const dirs: Direction[] = dir
+      ? [dir]
+      : [
+          this.state.playerFacing,
+          ...ALL_DIRECTIONS.filter((d) => d !== this.state.playerFacing),
+        ];
+
+    const floorData = this.getCurrentFloor();
+    let targetPos: GridPos | null = null;
+    let targetCell: CellData | null = null;
+    let targetMonster: MonsterDef | null = null;
+    let sawImmuneBoss = false;
+
+    for (const d of dirs) {
+      const tx = this.state.playerPos.x + DIRECTION_DELTAS[d].x;
+      const ty = this.state.playerPos.y + DIRECTION_DELTAS[d].y;
+      if (!isInBounds(tx, ty)) continue;
+      const cell = floorData.grid[ty][tx];
+      if (!cell.monsterId) continue;
+      const monster = this.content.monsters[cell.monsterId];
+      if (!monster) continue;
+      if (monster.tags.includes('boss') || monster.tags.includes('miniboss')) {
+        sawImmuneBoss = true;
+        continue;
+      }
+      targetPos = { x: tx, y: ty };
+      targetCell = cell;
+      targetMonster = monster;
+      break;
+    }
+
+    if (!targetCell || !targetPos || !targetMonster) {
+      const msg = sawImmuneBoss
+        ? '暗影炸弹仅对普通/精英怪生效，无法炸毁 Boss！'
+        : '周围没有可炸毁的怪物！';
+      this.state.lastMessage = msg;
+      events.push(
+        { type: 'toast', message: msg, tone: 'warn' },
+        { type: 'visual_fx', fx: { sfx: 'blocked' } },
+      );
+      this.notify(events);
+      return { ok: false, events, state: this.state, message: msg };
+    }
+
+    const preSnapshot = this.createUndoSnapshot();
+    this.pushUndoSnapshot(preSnapshot);
+
+    this.getMutableCell(targetPos.x, targetPos.y).monsterId = undefined;
+    this.state.player.bombs -= 1;
+    this.state.bombsUsed = (this.state.bombsUsed ?? 0) + 1;
+    this.state.steps += 1;
+
+    const message = `引爆【暗影炸弹】，瞬间炸毁了【${targetMonster.name}】！（无金币与经验）`;
+    this.state.lastMessage = message;
+
+    events.push(
+      {
+        type: 'item_used',
+        itemId: 'bomb',
+        message,
+        pos: targetPos,
+        targetMonsterId: targetMonster.id,
+      },
+      { type: 'toast', message, tone: 'success' },
+      {
+        type: 'visual_fx',
+        fx: {
+          sfx: 'bomb',
+          hitFlash: targetPos,
+          bombExplosion: targetPos,
+          floatingText: {
+            x: targetPos.x,
+            y: targetPos.y,
+            text: '暗影爆破!',
+            color: '#fb923c',
+          },
+          screenShake: { intensity: 7, durationMs: 240 },
+        },
+      },
+    );
+
+    this.checkAndUnlockSpecialDoors(this.state.floor, events);
+    this.notify(events);
+    return { ok: true, events, state: this.state, message };
+  }
+
+  /**
+   * Symmetric Warp Feather: teleports player to `(GRID_SIZE - 1 - x, GRID_SIZE - 1 - y)` on the current floor.
+   */
+  useWarpFeather(): GameActionResult {
+    const events: GameEvent[] = [];
+
+    if (this.state.ending) {
+      return { ok: false, events, state: this.state, message: '旅程已终结' };
+    }
+    if (this.state.activeDialogueId || this.state.activeShopId) {
+      return {
+        ok: false,
+        events,
+        state: this.state,
+        message: '请先结束当前对话或交易',
+      };
+    }
+    if (this.state.player.warpFeathers <= 0) {
+      const msg = '背包中没有【对称飞羽】！';
+      this.state.lastMessage = msg;
+      events.push(
+        { type: 'toast', message: msg, tone: 'warn' },
+        { type: 'visual_fx', fx: { sfx: 'blocked' } },
+      );
+      this.notify(events);
+      return { ok: false, events, state: this.state, message: msg };
+    }
+
+    const preview = this.getWarpFeatherTarget();
+    if (!preview.valid) {
+      const msg = preview.reason ?? '对称落点无法着陆！';
+      this.state.lastMessage = msg;
+      events.push(
+        { type: 'toast', message: msg, tone: 'warn' },
+        { type: 'visual_fx', fx: { sfx: 'blocked' } },
+      );
+      this.notify(events);
+      return { ok: false, events, state: this.state, message: msg };
+    }
+
+    const floorData = this.getCurrentFloor();
+    const destCell = floorData.grid[preview.to.y][preview.to.x];
+    const preSnapshot = this.createUndoSnapshot();
+    this.pushUndoSnapshot(preSnapshot);
+
+    this.state.player.warpFeathers -= 1;
+    this.state.warpsUsed = (this.state.warpsUsed ?? 0) + 1;
+    this.state.playerPos = { ...preview.to };
+    this.state.steps += 1;
+
+    const message = `展开【对称飞羽】，瞬移至 (${preview.to.x}, ${preview.to.y})！`;
+    this.state.lastMessage = message;
+
+    events.push(
+      {
+        type: 'item_used',
+        itemId: 'warp_feather',
+        message,
+        from: preview.from,
+        to: preview.to,
+        pos: preview.to,
+      },
+      { type: 'toast', message, tone: 'success' },
+      {
+        type: 'visual_fx',
+        fx: {
+          sfx: 'warp',
+          warpEffect: { from: preview.from, to: preview.to },
+          floatingText: {
+            x: preview.to.x,
+            y: preview.to.y,
+            text: '对称瞬移!',
+            color: '#38bdf8',
+          },
+        },
+      },
+    );
+
+    // Apply non-fatal hazard at destination
+    if (preview.hazard.totalDmg > 0) {
+      this.applyNonFatalStepHazard(preview.hazard, preview.to, events);
+    }
+
+    // Trigger pressure plate if landing on one
+    if (destCell.tile === 'plate') {
+      this.triggerPlateIfPresent(destCell, preview.to, events);
+    }
+
+    // Pick up item at destination
+    if (destCell.itemId) {
+      const itemId = destCell.itemId;
+      this.getMutableCell(preview.to.x, preview.to.y).itemId = undefined;
+      this.applyItemPickup(itemId, preview.to, events);
+    }
+
+    // Handle stairs at destination
+    if (destCell.tile === 'stairs_up') {
+      const nextFloor = this.state.floor + 1;
+      if (this.state.floors[nextFloor]) {
+        this.transitionToFloor(nextFloor, 'stairs_up', events);
+      }
+      this.notify(events);
+      return { ok: true, events, state: this.state, message: this.state.lastMessage };
+    }
+
+    if (destCell.tile === 'stairs_down') {
+      const prevFloor = this.state.floor - 1;
+      if (this.state.floors[prevFloor]) {
+        this.transitionToFloor(prevFloor, 'stairs_down', events);
+      }
+      this.notify(events);
+      return { ok: true, events, state: this.state, message: this.state.lastMessage };
+    }
+
+    // Floor step event at destination
+    if (destCell.eventId) {
+      const evtDialogue = this.content.dialogues[destCell.eventId];
+      const evtKey = `__step_evt_${this.state.floor}_${preview.to.x}_${preview.to.y}`;
+      if (
+        evtDialogue &&
+        !this.state.storyFlags[evtKey] &&
+        this.isDialogueEligible(evtDialogue)
+      ) {
+        this.state.storyFlags[evtKey] = true;
+        this.openDialogue(evtDialogue, null, events);
+      }
+    }
+
+    this.notify(events);
+    return { ok: true, events, state: this.state, message: this.state.lastMessage };
   }
 
   // ---------------------------------------------------------------------------
@@ -1660,7 +2636,7 @@ export class GameEngine {
 
     const option = shop.options.find((o) => o.id === optionId)!;
     const effective = this.getEffectiveShopOption(shopId, optionId)!;
-    const preSnapshot = cloneGameState(this.state);
+    const preSnapshot = this.createUndoSnapshot();
     this.pushUndoSnapshot(preSnapshot);
 
     if (shop.currency === 'gold') {
@@ -1769,7 +2745,7 @@ export class GameEngine {
     if (!pos) return;
     const cell = this.getCell(pos.x, pos.y);
     if (cell && cell.npcId) {
-      cell.npcId = undefined;
+      this.getMutableCell(pos.x, pos.y).npcId = undefined;
     }
   }
 
@@ -1795,7 +2771,7 @@ export class GameEngine {
         dialogue.triggerEnding,
     );
     if (hasSideEffects) {
-      this.pushUndoSnapshot(cloneGameState(this.state));
+      this.pushUndoSnapshot(this.createUndoSnapshot());
     }
 
     const npcPos = this.state.activeNpcPos
@@ -1855,7 +2831,7 @@ export class GameEngine {
       return { ok: false, events, state: this.state, message: '无效的对话选项' };
     }
 
-    this.pushUndoSnapshot(cloneGameState(this.state));
+    this.pushUndoSnapshot(this.createUndoSnapshot());
     const npcPos = this.state.activeNpcPos
       ? { ...this.state.activeNpcPos }
       : null;
@@ -1945,13 +2921,13 @@ export class GameEngine {
   ): ClearGrade {
     const secretRatio = totalSecrets > 0 ? secretsFound / totalSecrets : 1;
     if (
-      (secretRatio >= 0.75 && remainingHp >= 1500) ||
-      (secretRatio >= 1 && remainingHp >= 800) ||
-      (remainingHp >= 3000 && secretRatio >= 0.5)
+      (secretRatio >= 0.75 && remainingHp >= 1200) ||
+      (secretRatio >= 1 && remainingHp >= 600) ||
+      (remainingHp >= 2500 && secretRatio >= 0.5)
     ) {
       return 'S';
     }
-    if (remainingHp >= 600 || secretRatio >= 0.5 || steps <= 900) {
+    if (remainingHp >= 400 || secretRatio >= 0.5 || steps <= 6000) {
       return 'A';
     }
     return 'B';
@@ -1974,6 +2950,9 @@ export class GameEngine {
       secretsFound,
       totalSecrets,
       heroClass: this.getHeroClass(),
+      difficulty: this.getDifficulty(),
+      bombsUsed: this.state.bombsUsed ?? 0,
+      warpsUsed: this.state.warpsUsed ?? 0,
     };
 
     this.state.ending = result;
@@ -2026,7 +3005,7 @@ export class GameEngine {
     const events: GameEvent[] = [];
     const loaded = this.saveManager.load(slotId);
     if (!loaded) {
-      const msg = '该存档槽为空或数据已损坏';
+      const msg = '该存档槽为空或版本不兼容';
       events.push(
         { type: 'toast', message: msg, tone: 'warn' },
         { type: 'visual_fx', fx: { sfx: 'blocked' } },
@@ -2037,9 +3016,11 @@ export class GameEngine {
 
     this.state = normalizeGameState(cloneGameState(loaded.state));
     this.defaultHeroClass = this.getHeroClass();
+    this.defaultDifficulty = this.getDifficulty();
     this.undoStack = [];
     const cls = this.getHeroClassDef();
-    const msg = `已读取存档（${cls.name} · ${this.state.floor}F · ${loaded.meta.floorTitle}）`;
+    const diffDef = this.getDifficultyDef();
+    const msg = `已读取存档（${diffDef.name} · ${cls.name} · ${this.state.floor}F · ${loaded.meta.floorTitle}）`;
     this.state.lastMessage = msg;
 
     events.push(
@@ -2070,7 +3051,7 @@ export class GameEngine {
           : null;
 
     if (!parsed) {
-      const msg = '存档状态格式无效';
+      const msg = '存档状态格式无效或版本不兼容';
       events.push({ type: 'toast', message: msg, tone: 'danger' });
       this.notify(events);
       return { ok: false, events, state: this.state, message: msg };
@@ -2078,39 +3059,57 @@ export class GameEngine {
 
     this.state = parsed;
     this.defaultHeroClass = this.getHeroClass();
+    this.defaultDifficulty = this.getDifficulty();
     this.undoStack = [];
     events.push({ type: 'save_loaded', slotId: 'auto_floor' });
     this.notify(events);
     return { ok: true, events, state: this.state };
   }
 
-  reset(heroClass?: HeroClassId): GameActionResult {
+  reset(
+    heroClass?: HeroClassId,
+    difficulty?: DifficultyMode,
+  ): GameActionResult {
     const events: GameEvent[] = [];
     const explicitClass = isValidHeroClass(heroClass) ? heroClass : undefined;
+    const explicitDiff = isValidDifficulty(difficulty) ? difficulty : undefined;
     if (explicitClass) {
       this.defaultHeroClass = explicitClass;
     }
-    this.state = this.buildInitialState(explicitClass, false);
+    if (explicitDiff) {
+      this.defaultDifficulty = explicitDiff;
+    }
+    this.state = this.buildInitialState(explicitClass, explicitDiff, false);
     this.undoStack = [];
     const cls = this.getHeroClassDef();
-    const msg = explicitClass
-      ? `以【${cls.name}】开启新的冒险！`
-      : '开启新的冒险！';
+    const diffDef = this.getDifficultyDef();
+    const msg =
+      explicitClass || explicitDiff
+        ? `以【${diffDef.name} · ${cls.name}】开启新的冒险！`
+        : '开启新的冒险！';
     events.push({ type: 'toast', message: msg, tone: 'info' });
     this.notify(events);
     return { ok: true, events, state: this.state, message: msg };
   }
 
-  startNewGame(heroClass: HeroClassId = DEFAULT_HERO_CLASS): GameActionResult {
-    const resolved: HeroClassId = isValidHeroClass(heroClass)
+  startNewGame(
+    heroClass: HeroClassId = DEFAULT_HERO_CLASS,
+    difficulty: DifficultyMode = DEFAULT_DIFFICULTY,
+  ): GameActionResult {
+    const resolvedClass: HeroClassId = isValidHeroClass(heroClass)
       ? heroClass
       : DEFAULT_HERO_CLASS;
-    this.defaultHeroClass = resolved;
+    const resolvedDiff: DifficultyMode = isValidDifficulty(difficulty)
+      ? difficulty
+      : DEFAULT_DIFFICULTY;
+    this.defaultHeroClass = resolvedClass;
+    this.defaultDifficulty = resolvedDiff;
     const events: GameEvent[] = [];
-    this.state = this.buildInitialState(resolved, true);
+    this.state = this.buildInitialState(resolvedClass, resolvedDiff, true);
     this.undoStack = [];
     const cls = this.getHeroClassDef();
-    const msg = `以【${cls.name}】开启新的冒险！`;
+    const diffDef = this.getDifficultyDef();
+    const msg = `以【${diffDef.name} · ${cls.name}】开启新的冒险！`;
     this.state.lastMessage = msg;
     events.push({ type: 'toast', message: msg, tone: 'info' });
     this.notify(events);
