@@ -2543,10 +2543,12 @@ export class GameEngine {
     if (!option) return null;
 
     const originalCost =
-      shop.pricing === 'shared_linear'
-        ? (shop.baseCost ?? 20) +
-          (shop.costStep ?? 20) * (this.state.shopCounts[shopId] ?? 0)
-        : (option.cost ?? 0);
+      option.sellKey || option.cost === 0
+        ? 0
+        : shop.pricing === 'shared_linear'
+          ? (shop.baseCost ?? 20) +
+            (shop.costStep ?? 20) * (this.state.shopCounts[shopId] ?? 0)
+          : (option.cost ?? 0);
 
     const cls = this.getHeroClassDef();
     const cost =
@@ -2555,8 +2557,9 @@ export class GameEngine {
         : originalCost;
 
     const originalDef = option.def ?? 0;
+    const isRespec = (option.atk ?? 0) < 0 || (option.def ?? 0) < 0;
     const def =
-      originalDef > 0 && cls.shopDefPenalty > 0
+      originalDef > 0 && !isRespec && cls.shopDefPenalty > 0
         ? Math.max(1, originalDef - cls.shopDefPenalty)
         : originalDef;
 
@@ -2570,6 +2573,9 @@ export class GameEngine {
       originalDef,
       defPenalized: def < originalDef,
       keys: option.keys ? { ...option.keys } : {},
+      gold: option.gold,
+      sellKey: option.sellKey ? { ...option.sellKey } : undefined,
+      isFree: cost === 0 && !option.sellKey,
     };
   }
 
@@ -2604,15 +2610,54 @@ export class GameEngine {
     }
 
     const cost = this.getShopOptionCost(shopId, optionId);
-    const available =
-      shop.currency === 'gold' ? this.state.player.gold : this.state.player.exp;
-    if (available < cost) {
-      const currencyLabel = shop.currency === 'gold' ? '金币' : '经验';
-      return {
-        canBuy: false,
-        cost,
-        reason: `${currencyLabel}不足（需要 ${cost}，当前 ${available}）`,
-      };
+
+    if (option.sellKey) {
+      const { color, amount } = option.sellKey;
+      const have = this.state.player.keys[color];
+      if (have < amount) {
+        return {
+          canBuy: false,
+          cost: 0,
+          reason: `${KEY_LABELS[color]}钥匙不足（需要 ${amount} 把，当前 ${have} 把）`,
+        };
+      }
+    }
+
+    if ((option.atk ?? 0) < 0) {
+      const minAtk = option.minAtk ?? 10;
+      const nextAtk = this.state.player.atk + (option.atk ?? 0);
+      if (nextAtk < minAtk) {
+        return {
+          canBuy: false,
+          cost,
+          reason: `攻击力不足（转换后需至少保留 ${minAtk} 攻，当前 ${this.state.player.atk}）`,
+        };
+      }
+    }
+
+    if ((option.def ?? 0) < 0) {
+      const minDef = option.minDef ?? 10;
+      const nextDef = this.state.player.def + (option.def ?? 0);
+      if (nextDef < minDef) {
+        return {
+          canBuy: false,
+          cost,
+          reason: `防御力不足（转换后需至少保留 ${minDef} 防，当前 ${this.state.player.def}）`,
+        };
+      }
+    }
+
+    if (cost > 0) {
+      const available =
+        shop.currency === 'gold' ? this.state.player.gold : this.state.player.exp;
+      if (available < cost) {
+        const currencyLabel = shop.currency === 'gold' ? '金币' : '经验';
+        return {
+          canBuy: false,
+          cost,
+          reason: `${currencyLabel}不足（需要 ${cost}，当前 ${available}）`,
+        };
+      }
     }
 
     return { canBuy: true, cost };
@@ -2639,17 +2684,27 @@ export class GameEngine {
     const preSnapshot = this.createUndoSnapshot();
     this.pushUndoSnapshot(preSnapshot);
 
-    if (shop.currency === 'gold') {
-      this.state.player.gold -= effective.cost;
-    } else {
-      this.state.player.exp -= effective.cost;
+    if (effective.cost > 0) {
+      if (shop.currency === 'gold') {
+        this.state.player.gold -= effective.cost;
+      } else {
+        this.state.player.exp -= effective.cost;
+      }
     }
 
-    this.state.shopCounts[shopId] = (this.state.shopCounts[shopId] ?? 0) + 1;
+    if (effective.sellKey) {
+      this.state.player.keys[effective.sellKey.color] -=
+        effective.sellKey.amount;
+    }
+
+    if (effective.cost > 0 && !effective.sellKey) {
+      this.state.shopCounts[shopId] = (this.state.shopCounts[shopId] ?? 0) + 1;
+    }
     const optKey = `${shopId}:${optionId}`;
     this.state.shopOptionCounts[optKey] =
       (this.state.shopOptionCounts[optKey] ?? 0) + 1;
 
+    if (effective.gold) this.state.player.gold += effective.gold;
     if (effective.hp) this.state.player.hp += effective.hp;
     if (effective.atk) this.state.player.atk += effective.atk;
     if (effective.def) this.state.player.def += effective.def;
@@ -2674,9 +2729,36 @@ export class GameEngine {
     }
 
     this.state.steps += 1;
-    const currencyLabel = shop.currency === 'gold' ? '金币' : '经验';
-    const defNote = effective.defPenalized ? `（防御 +${effective.def}）` : '';
-    const msg = `消耗 ${effective.cost} ${currencyLabel}，兑换【${option.label}】${defNote}`;
+
+    let msg: string;
+    if (effective.sellKey) {
+      const { color, amount } = effective.sellKey;
+      const goldSuffix = effective.gold ? `，获得 ${effective.gold} 金币` : '';
+      msg = `出售 ${amount} 把【${KEY_LABELS[color]}钥匙】${goldSuffix}`;
+    } else if (effective.isFree) {
+      const deltas: string[] = [];
+      if (effective.atk) {
+        deltas.push(
+          `攻击 ${effective.atk > 0 ? `+${effective.atk}` : `${effective.atk}`}`,
+        );
+      }
+      if (effective.def) {
+        deltas.push(
+          `防御 ${effective.def > 0 ? `+${effective.def}` : `${effective.def}`}`,
+        );
+      }
+      if (effective.hp) {
+        deltas.push(
+          `生命 ${effective.hp > 0 ? `+${effective.hp}` : `${effective.hp}`}`,
+        );
+      }
+      const deltaNote = deltas.length > 0 ? `（${deltas.join('，')}）` : '';
+      msg = `免费完成【${option.label}】${deltaNote}`;
+    } else {
+      const currencyLabel = shop.currency === 'gold' ? '金币' : '经验';
+      const defNote = effective.defPenalized ? `（防御 +${effective.def}）` : '';
+      msg = `消耗 ${effective.cost} ${currencyLabel}，兑换【${option.label}】${defNote}`;
+    }
     this.state.lastMessage = msg;
 
     events.push(

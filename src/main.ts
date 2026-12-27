@@ -554,6 +554,8 @@ function bootstrap(): void {
     getShop: (id) => GAME_CONTENT.shops[id],
     getEffectiveShopOption: (shopId, optionId) =>
       engine.getEffectiveShopOption(shopId, optionId),
+    canBuyShopOption: (shopId, optionId) =>
+      engine.canBuyShopOption(shopId, optionId),
     getItems: () => ITEMS,
     getSaveSlots: () => engine.listSaveSlots(),
     onStartNewGame: (heroClass: HeroClassId, difficulty: DifficultyMode) => {

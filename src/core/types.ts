@@ -374,15 +374,15 @@ export const DIFFICULTY_DEFS: Record<DifficultyMode, DifficultyDef> = {
       '收紧战后回血与职业倍率，每一把钥匙、炸弹与对称飞羽都需要精打细算，重温正统魔塔破局快感。',
     accentColor: '#f59e0b',
     monsterStatScale: 1.0,
-    rankPostKillHeals: [0, 0, 0, 10, 25, 50],
+    rankPostKillHeals: [0, 0, 0, 15, 35, 70],
     extraStartKeys: { yellow: 0, blue: 0, red: 0 },
     classTuning: {
       paladin: {
-        extraPhysReduce: 1,
+        extraPhysReduce: 2,
         blueGemBonus: 1,
         redGemBonus: 0,
-        potionMult: 1.1,
-        postKillHealMult: 1.2,
+        potionMult: 1.15,
+        postKillHealMult: 1.25,
         firstHitMult: 1,
         killLeechRate: 0,
         shopDefPenalty: 0,
@@ -397,9 +397,9 @@ export const DIFFICULTY_DEFS: Record<DifficultyMode, DifficultyDef> = {
         redGemBonus: 1,
         potionMult: 1,
         postKillHealMult: 1,
-        firstHitMult: 1.45,
-        killLeechRate: 0.04,
-        shopDefPenalty: 1,
+        firstHitMult: 1.55,
+        killLeechRate: 0.06,
+        shopDefPenalty: 0,
         magicDefRatio: 0,
         goldMult: 1,
         expMult: 1,
@@ -414,10 +414,10 @@ export const DIFFICULTY_DEFS: Record<DifficultyMode, DifficultyDef> = {
         firstHitMult: 1,
         killLeechRate: 0,
         shopDefPenalty: 0,
-        magicDefRatio: 0.4,
-        goldMult: 1.15,
+        magicDefRatio: 0.45,
+        goldMult: 1.2,
         expMult: 1.15,
-        goldShopDiscount: 0.9,
+        goldShopDiscount: 0.88,
       },
     },
   },
@@ -456,7 +456,7 @@ export const DIFFICULTY_DEFS: Record<DifficultyMode, DifficultyDef> = {
         postKillHealMult: 1,
         firstHitMult: 1.6,
         killLeechRate: 0.08,
-        shopDefPenalty: 1,
+        shopDefPenalty: 0,
         magicDefRatio: 0,
         goldMult: 1,
         expMult: 1,
@@ -511,9 +511,9 @@ export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
     },
     ...DIFFICULTY_DEFS.classic.classTuning.paladin,
     perkSummary: [
-      '圣盾誓约：常驻物理减伤额外 -1',
-      '蓝宝石 +4 防，地图血瓶回血 +10%',
-      '境界战后回血额外 +20%',
+      '圣盾誓约：常驻物理减伤额外 -2',
+      '蓝宝石 +4 防，地图血瓶回血 +15%',
+      '境界战后回血额外 +25%',
     ],
     tradeoffSummary: '前期输出偏平，应对魔攻与破甲怪需补攻',
   },
@@ -532,11 +532,11 @@ export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
     },
     ...DIFFICULTY_DEFS.classic.classTuning.berserker,
     perkSummary: [
-      '居合首击：每战第 1 击造成 1.45× 伤害（向上取整）',
-      '红宝石 +4 攻，斩杀吸取怪物 4% 最大生命',
+      '居合首击：每战第 1 击造成 1.55× 伤害（向上取整）',
+      '红宝石 +4 攻，斩杀吸取怪物 6% 最大生命',
       '高初始攻击（14 攻），轻松一刀秒杀先攻脆皮',
     ],
-    tradeoffSummary: '初始血防偏低，商店每次加防-1',
+    tradeoffSummary: '初始血防偏低，需善用高爆发秒杀与吸血控血',
   },
   arcanist: {
     id: 'arcanist',
@@ -553,8 +553,8 @@ export const HERO_CLASSES: Record<HeroClassId, HeroClassDef> = {
     },
     ...DIFFICULTY_DEFS.classic.classTuning.arcanist,
     perkSummary: [
-      '秘法魔抗：40% 防御力可抵消【魔攻】伤害',
-      '击杀金币/经验 +15%，金币商店 9 折',
+      '秘法魔抗：45% 防御力可抵消【魔攻】伤害',
+      '击杀金币 +20%、经验 +15%，金币商店 88 折',
       '开局额外携带钥匙（2 黄 1 蓝），前期抢开宝库',
     ],
     tradeoffSummary: '无额外物理减伤与吸血，需借经济优势滚雪球',
@@ -746,7 +746,7 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     requiredGearTier: 4,
     flatBonusDmg: 4,
     physDmgReduce: 2,
-    postKillHeal: 10,
+    postKillHeal: 15,
     slashName: '黄金十字双斩',
     auraName: '金色纹章环',
   },
@@ -761,7 +761,7 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     requiredGearTier: 5,
     flatBonusDmg: 8,
     physDmgReduce: 5,
-    postKillHeal: 25,
+    postKillHeal: 35,
     slashName: '圣光十字审判',
     auraName: '圣光羽翼与圣尘',
   },
@@ -776,7 +776,7 @@ export const HERO_RANKS: readonly HeroRankDef[] = [
     requiredGearTier: 7,
     flatBonusDmg: 25,
     physDmgReduce: 10,
-    postKillHeal: 50,
+    postKillHeal: 70,
     slashName: '终焉裂空双焰斩',
     auraName: '双环炽焰法阵与火星拖尾',
   },
@@ -1071,6 +1071,14 @@ export interface ShopOption {
   atk?: number;
   def?: number;
   keys?: Partial<KeyInventory>;
+  /** Key cost for key-buyback options (selling spare keys for gold) */
+  sellKey?: { color: keyof KeyInventory; amount: number };
+  /** Gold granted by this option (e.g. key buyback) */
+  gold?: number;
+  /** Minimum post-trade ATK required when `atk < 0` (e.g. free respec guardrail) */
+  minAtk?: number;
+  /** Minimum post-trade DEF required when `def < 0` (e.g. free respec guardrail) */
+  minDef?: number;
   itemId?: ItemId;
   maxPurchases?: number;
   requiredFlag?: string;
@@ -1087,6 +1095,9 @@ export interface EffectiveShopOption {
   originalDef: number;
   defPenalized: boolean;
   keys: Partial<KeyInventory>;
+  gold?: number;
+  sellKey?: { color: keyof KeyInventory; amount: number };
+  isFree?: boolean;
 }
 
 export interface ShopDefinition {

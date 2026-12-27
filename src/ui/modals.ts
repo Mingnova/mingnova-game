@@ -32,6 +32,7 @@ import {
   type HeroRank,
   type ItemDef,
   type ItemId,
+  type KeyInventory,
   type MonsterDef,
   type MonsterId,
   type MonsterTag,
@@ -75,6 +76,7 @@ export interface ModalCallbacks {
   getDialogue: (id: string) => DialogueNode | undefined;
   getShop: (id: string) => ShopDefinition | undefined;
   getEffectiveShopOption: (shopId: string, optionId: string) => EffectiveShopOption | null;
+  canBuyShopOption: (shopId: string, optionId: string) => { canBuy: boolean; reason?: string };
   getItems: () => Record<ItemId, ItemDef>;
   getSaveSlots: () => Record<SaveSlotId, SaveSlotMeta | null>;
   onStartNewGame: (heroClass: HeroClassId, difficulty: DifficultyMode) => void;
@@ -286,21 +288,57 @@ function formatDiscountLabel(discount: number): string {
   return `${pct}折`;
 }
 
+const KEY_SELL_META: Record<keyof KeyInventory, { name: string; btnClass: string; chipClass: string }> = {
+  yellow: { name: '黄钥匙', btnClass: 'sell-key-yellow', chipClass: 'k-yellow' },
+  blue: { name: '蓝钥匙', btnClass: 'sell-key-blue', chipClass: 'k-blue' },
+  red: { name: '红钥匙', btnClass: 'sell-key-red', chipClass: 'k-red' },
+};
+
 function formatEffectiveOptionGain(
   option: ShopOption,
   effective: EffectiveShopOption | null,
   items: Record<ItemId, ItemDef>
 ): HTMLElement {
   const wrap = el('div', 'shop-opt-gain');
+  const sellKey = effective?.sellKey ?? option.sellKey;
+  const goldReward = effective?.gold ?? option.gold ?? 0;
+
+  if (sellKey) {
+    const keyMeta = KEY_SELL_META[sellKey.color];
+    const rewardText = `+${goldReward.toLocaleString()} 金币`;
+    const detail = option.description
+      ? option.description
+      : `出售 ${sellKey.amount} 把${keyMeta.name}，换取 ${rewardText}`;
+    wrap.textContent = `${rewardText} · ${detail}`;
+    return wrap;
+  }
+
   const hp = effective ? effective.hp : (option.hp ?? 0);
   const atk = effective ? effective.atk : (option.atk ?? 0);
   const def = effective ? effective.def : (option.def ?? 0);
   const keys = effective ? effective.keys : (option.keys ?? {});
 
+  // Free ATK <-> DEF respec display (exact signed arrow format)
+  if ((atk < 0 && def > 0) || (def < 0 && atk > 0)) {
+    const swapText =
+      atk < 0
+        ? `-${Math.abs(atk)} 攻 → +${def} 防`
+        : `-${Math.abs(def)} 防 → +${atk} 攻`;
+    const floorHint =
+      atk < 0 && option.minAtk !== undefined
+        ? `（需保留 ≥${option.minAtk} 攻）`
+        : def < 0 && option.minDef !== undefined
+          ? `（需保留 ≥${option.minDef} 防）`
+          : '';
+    wrap.textContent = `${swapText} · 免费互转，不耗经验${floorHint}`;
+    return wrap;
+  }
+
   const parts: string[] = [];
-  if (hp) parts.push(`生命 +${hp}`);
-  if (atk) parts.push(`攻击 +${atk}`);
-  if (def) parts.push(`防御 +${def}`);
+  if (hp) parts.push(`生命 ${hp > 0 ? `+${hp}` : hp}`);
+  if (atk) parts.push(`攻击 ${atk > 0 ? `+${atk}` : atk}`);
+  if (def) parts.push(`防御 ${def > 0 ? `+${def}` : def}`);
+  if (goldReward > 0) parts.push(`金币 +${goldReward}`);
   if (keys.yellow) parts.push(`黄钥匙 +${keys.yellow}`);
   if (keys.blue) parts.push(`蓝钥匙 +${keys.blue}`);
   if (keys.red) parts.push(`红钥匙 +${keys.red}`);
@@ -1222,6 +1260,24 @@ export class ModalManager {
     const mini = el('div', 'shop-player-mini tabular');
     mini.textContent = `血 ${state.player.hp} · 攻 ${state.player.atk} · 防 ${state.player.def}`;
     ledger.appendChild(mini);
+
+    const hasSellKeyOption = shop.options.some((opt) => Boolean(opt.sellKey));
+    if (hasSellKeyOption) {
+      const keysRow = el('div', 'shop-keys-live tabular');
+      keysRow.id = 'shop-current-keys';
+      keysRow.appendChild(document.createTextNode('当前钥匙：'));
+      const keyColors: Array<keyof KeyInventory> = ['yellow', 'blue', 'red'];
+      for (const color of keyColors) {
+        const meta = KEY_SELL_META[color];
+        const chip = el(
+          'span',
+          `shop-key-chip ${meta.chipClass}`,
+          `${meta.name.slice(0, 1)} ${state.player.keys[color]}`
+        );
+        keysRow.appendChild(chip);
+      }
+      ledger.appendChild(keysRow);
+    }
     this.bodyEl.appendChild(ledger);
 
     const list = el('div', 'shop-options');
@@ -1231,20 +1287,36 @@ export class ModalManager {
       }
 
       const effective = this.cb.getEffectiveShopOption(shop.id, opt.id);
+      const sellKey = effective?.sellKey ?? opt.sellKey;
+      const goldReward = effective?.gold ?? opt.gold ?? 0;
       const cost = effective ? effective.cost : computeShopOptionCost(shop, opt, state);
+      const isFree = effective?.isFree ?? (cost === 0 && !sellKey);
       const countKey = `${shop.id}:${opt.id}`;
       const bought = state.shopOptionCounts[countKey] ?? 0;
       const soldOut = opt.maxPurchases !== undefined && bought >= opt.maxPurchases;
-      const canAfford = !soldOut && currentCurrency >= cost;
+      const buyCheck = this.cb.canBuyShopOption(shop.id, opt.id);
+      const canAfford = !soldOut && buyCheck.canBuy;
 
-      const row = el('div', 'shop-option-row');
+      const rowClass = sellKey
+        ? 'shop-option-row is-sell-key'
+        : isFree
+          ? 'shop-option-row is-free-respec'
+          : 'shop-option-row';
+      const row = el('div', rowClass);
       const info = el('div', 'shop-opt-info');
       const titleLine =
         opt.maxPurchases !== undefined
           ? `${opt.label} (${bought}/${opt.maxPurchases})`
           : opt.label;
       const titleEl = el('div', 'shop-opt-title', titleLine);
-      if (effective?.discounted && !soldOut) {
+
+      if (sellKey && goldReward > 0 && !soldOut) {
+        titleEl.appendChild(
+          el('span', 'shop-reward-pill tabular', `+${goldReward.toLocaleString()} 金币`)
+        );
+      } else if (isFree && !soldOut) {
+        titleEl.appendChild(el('span', 'shop-free-pill', '免费洗点'));
+      } else if (effective?.discounted && !soldOut) {
         titleEl.appendChild(
           el('span', 'shop-discount-pill', formatDiscountLabel(cls.goldShopDiscount))
         );
@@ -1253,12 +1325,21 @@ export class ModalManager {
       info.appendChild(formatEffectiveOptionGain(opt, effective, items));
       row.appendChild(info);
 
-      const buyBtn = el(
-        'button',
-        `${canAfford ? 'btn-brass' : 'btn-stone'} shop-opt-buy tabular`
-      );
+      let btnClass = `${canAfford ? 'btn-brass' : 'btn-stone'} shop-opt-buy tabular`;
+      if (!soldOut && sellKey) {
+        btnClass = `btn-sell-key ${KEY_SELL_META[sellKey.color].btnClass} shop-opt-buy tabular`;
+      } else if (!soldOut && isFree) {
+        btnClass = `${canAfford ? 'btn-free-respec' : 'btn-stone'} shop-opt-buy tabular`;
+      }
+
+      const buyBtn = el('button', btnClass);
       if (soldOut) {
         buyBtn.textContent = '已售罄';
+      } else if (sellKey) {
+        const keyMeta = KEY_SELL_META[sellKey.color];
+        buyBtn.textContent = `出售 ${sellKey.amount} ${keyMeta.name}`;
+      } else if (isFree) {
+        buyBtn.textContent = '免费洗点';
       } else if (effective?.discounted && effective.originalCost > effective.cost) {
         const del = el('del', 'shop-price-orig', String(effective.originalCost));
         buyBtn.appendChild(del);
@@ -1270,10 +1351,21 @@ export class ModalManager {
       buyBtn.id = `btn-shop-opt-${opt.id}`;
       buyBtn.type = 'button';
       buyBtn.disabled = !canAfford;
+      if (!canAfford && buyCheck.reason) {
+        buyBtn.title = buyCheck.reason;
+      }
 
       buyBtn.addEventListener('click', () => {
         const res = this.cb.onShopBuy(shop.id, opt.id);
-        this.shopFeedback = res.message ?? (res.ok ? `已兑换：${opt.label}` : `${currencyName}不足`);
+        this.shopFeedback =
+          res.message ??
+          (res.ok
+            ? `已完成：${opt.label}`
+            : sellKey
+              ? `${KEY_SELL_META[sellKey.color].name}不足`
+              : isFree
+                ? '属性已达转化下限'
+                : `${currencyName}不足`);
         this.renderShop(shop);
         const nextBtn = document.getElementById(`btn-shop-opt-${opt.id}`) as HTMLButtonElement | null;
         if (nextBtn && !nextBtn.disabled) {

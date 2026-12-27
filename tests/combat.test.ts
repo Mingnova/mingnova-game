@@ -49,8 +49,7 @@ import {
   type MonsterDef,
   type PlayerStats,
 } from '../src/core/types';
-import { ITEMS } from '../src/data/items';
-import { MONSTERS } from '../src/data/monsters';
+import { GAME_CONTENT, ITEMS, MONSTERS } from '../src/data/floors';
 import { SoundEngine, soundEngine, type BgmTrack } from '../src/render/audio';
 
 function makeMonster(overrides: Partial<MonsterDef> = {}): MonsterDef {
@@ -271,9 +270,9 @@ describe('v4 Combat Math Engine & All 8 Monster Traits (src/core/combat.ts)', ()
     expect(getDifficultyDef(undefined).id).toBe('classic');
   });
 
-  it('computes normal deterministic combat at Rank 0 across Classic Paladin (-1), Casual Paladin (-2), and Arcanist (0)', () => {
+  it('computes normal deterministic combat at Rank 0 across Classic Paladin (-2), Casual Paladin (-2), and Arcanist (0)', () => {
     // Rank 0 (power = 25 < 52): ATK 15 vs DEF 5 -> 10 dmg/hit -> 50 HP = 5 rounds -> 4 monster hits
-    // Classic Paladin (default): extraPhysReduce = 1 -> monsterDmgPerHit = 20 - 10 - 1 = 9 -> damage = 36
+    // Classic Paladin (v4.1): extraPhysReduce = 2 -> monsterDmgPerHit = 20 - 10 - 2 = 8 -> damage = 32
     const palClassic = calculateCombatPreview(
       makePlayer({ hp: 1000, atk: 15, def: 10 }),
       makeMonster({ hp: 50, atk: 20, def: 5 }),
@@ -284,14 +283,14 @@ describe('v4 Combat Math Engine & All 8 Monster Traits (src/core/combat.ts)', ()
     expect(palClassic.heroRank).toBe(0);
     expect(palClassic.canWin).toBe(true);
     expect(palClassic.playerDmgPerHit).toBe(10);
-    expect(palClassic.appliedPhysReduce).toBe(1);
-    expect(palClassic.monsterDmgPerHit).toBe(9);
+    expect(palClassic.appliedPhysReduce).toBe(2);
+    expect(palClassic.monsterDmgPerHit).toBe(8);
     expect(palClassic.rounds).toBe(5);
     expect(palClassic.monsterHits).toBe(4);
     expect(palClassic.thornsDamage).toBe(0);
-    expect(palClassic.damage).toBe(36);
+    expect(palClassic.damage).toBe(32);
     expect(palClassic.severity).toBe('safe');
-    expect(formatDamageBadge(palClassic)).toBe('36');
+    expect(formatDamageBadge(palClassic)).toBe('32');
 
     // Casual Paladin: extraPhysReduce = 2 AND monster HP/ATK scaled by 0.88 (hp=44, atk=18)
     // 44 / 10 = 5 rounds -> 4 hits * (18 - 10 - 2 = 6) = 24
@@ -422,16 +421,16 @@ describe('v4 Combat Math Engine & All 8 Monster Traits (src/core/combat.ts)', ()
     expect(oneShotThorns.thornsDamage).toBe(8);
     expect(oneShotThorns.damage).toBe(8);
 
-    // 3. Berserker first-hit burst (Classic 1.45x) reflects ceil(firstHitDamage * rate) on round 1 + ceil(playerDmgPerHit * rate) on later rounds!
-    // atk 25 vs def 5 -> dmgPerHit = 20 -> firstHitDamage = ceil(20 * 1.45) = 29
-    // monster hp = 60 -> 60 - 29 = 31 -> 1 + ceil(31 / 20) = 3 rounds
-    // thornsRate = 0.25 -> firstHitThorns = ceil(29 * 0.25) = 8; later rounds = 2 * ceil(20 * 0.25) = 10 -> total 18
+    // 3. Berserker first-hit burst (Classic v4.1 1.55x) reflects ceil(firstHitDamage * rate) on round 1 + ceil(playerDmgPerHit * rate) on later rounds!
+    // atk 25 vs def 5 -> dmgPerHit = 20 -> firstHitDamage = ceil(20 * 1.55) = 31
+    // monster hp = 60 -> 60 - 31 = 29 -> 1 + ceil(29 / 20) = 3 rounds
+    // thornsRate = 0.25 -> firstHitThorns = ceil(31 * 0.25) = 8; later rounds = 2 * ceil(20 * 0.25) = 10 -> total 18
     const prevBers = calculateCombatPreview(
       makePlayer({ heroClass: 'berserker', hp: 1000, atk: 25, def: 20 }), // power 45 (Rank 0)
       makeMonster({ hp: 60, atk: 15, def: 5, traits: ['thorns'], thornsRate: 0.25 }),
       'classic',
     );
-    expect(prevBers.firstHitDamage).toBe(29);
+    expect(prevBers.firstHitDamage).toBe(31);
     expect(prevBers.rounds).toBe(3);
     expect(prevBers.thornsDamage).toBe(18);
     expect(prevBers.damage).toBe(18);
@@ -459,17 +458,17 @@ describe('v4 Combat Math Engine & All 8 Monster Traits (src/core/combat.ts)', ()
     expect(arcPierceOdd.rounds).toBe(2);
     expect(arcPierceOdd.damage).toBe(25);
 
-    // Classic Paladin Rank 0 (extraPhysReduce = 1) still gets physDmgReduce against armor_pierce: 35 - 10 - 1 = 24
+    // Classic Paladin Rank 0 (v4.1 extraPhysReduce = 2) still gets physDmgReduce against armor_pierce: 35 - 10 - 2 = 23
     const palPierce = calculateCombatPreview(
       makePlayer({ heroClass: 'paladin', hp: 1000, atk: 30, def: 21 }),
       mPierce,
       'classic',
     );
     expect(palPierce.isArmorPierce).toBe(true);
-    expect(palPierce.appliedPhysReduce).toBe(1);
-    expect(palPierce.monsterDmgPerHit).toBe(24);
+    expect(palPierce.appliedPhysReduce).toBe(2);
+    expect(palPierce.monsterDmgPerHit).toBe(23);
 
-    // 2. magic vs Paladin/Berserker ignores DEF & physReduce; Arcanist mitigates 40% (classic) / 50% (casual)
+    // 2. magic vs Paladin/Berserker ignores DEF & physReduce; Arcanist mitigates 45% (classic v4.1) / 50% (casual)
     const mMagic = makeMonster({ hp: 45, atk: 50, def: 5, traits: ['magic'] });
     const palMagic = calculateCombatPreview(
       makePlayer({ heroClass: 'paladin', hp: 1000, atk: 20, def: 30 }),
@@ -481,14 +480,14 @@ describe('v4 Combat Math Engine & All 8 Monster Traits (src/core/combat.ts)', ()
     expect(palMagic.monsterDmgPerHit).toBe(50);
     expect(palMagic.nextDefThreshold).toBeNull();
 
-    // Arcanist Classic (0.4): floor(30 * 0.4) = 12 -> 50 - 12 = 38/hit
+    // Arcanist Classic (v4.1 0.45): floor(30 * 0.45) = 13 -> 50 - 13 = 37/hit
     const arcMagicClassic = calculateCombatPreview(
       makePlayer({ heroClass: 'arcanist', hp: 1000, atk: 20, def: 30 }),
       mMagic,
       'classic',
     );
-    expect(arcMagicClassic.magicMitigated).toBe(12);
-    expect(arcMagicClassic.monsterDmgPerHit).toBe(38);
+    expect(arcMagicClassic.magicMitigated).toBe(13);
+    expect(arcMagicClassic.monsterDmgPerHit).toBe(37);
 
     // Arcanist Casual (0.5) + 0.88x monster atk (round(50 * 0.88) = 44): floor(30 * 0.5) = 15 -> 44 - 15 = 29/hit
     const arcMagicCasual = calculateCombatPreview(
@@ -590,39 +589,41 @@ describe('v4 7-Tier Gear -> 6-Stage Progression & Classic vs Casual Difficulty',
   });
 
   it('enforces Classic Precision tightening vs Casual generosity across rank heals, class tuning, monster scaling, and starter keys', () => {
-    // 1. Rank post-kill heals: Classic [0,0,0,10,25,50] vs Casual [0,0,0,35,80,150]
+    // 1. Rank post-kill heals: Classic v4.1 [0,0,0,15,35,70] vs Casual [0,0,0,35,80,150]
     const classicHeals = ([0, 1, 2, 3, 4, 5] as HeroRank[]).map((r) =>
       getEffectiveRankPostKillHeal(r, 'classic'),
     );
     const casualHeals = ([0, 1, 2, 3, 4, 5] as HeroRank[]).map((r) =>
       getEffectiveRankPostKillHeal(r, 'casual'),
     );
-    expect(classicHeals).toEqual([0, 0, 0, 10, 25, 50]);
+    expect(classicHeals).toEqual([0, 0, 0, 15, 35, 70]);
     expect(casualHeals).toEqual([0, 0, 0, 35, 80, 150]);
 
-    // 2. Class perk tuning differences between Classic & Casual
+    // 2. Class perk tuning differences between Classic v4.1 & Casual
     const palC = getEffectiveClassNumbers('paladin', 'classic');
     const palE = getEffectiveClassNumbers('paladin', 'casual');
-    expect(palC.extraPhysReduce).toBe(1);
-    expect(palC.potionMult).toBe(1.1);
-    expect(palC.postKillHealMult).toBe(1.2);
+    expect(palC.extraPhysReduce).toBe(2);
+    expect(palC.potionMult).toBe(1.15);
+    expect(palC.postKillHealMult).toBe(1.25);
     expect(palE.extraPhysReduce).toBe(2);
     expect(palE.potionMult).toBe(1.2);
     expect(palE.postKillHealMult).toBe(1.25);
 
     const berC = getEffectiveClassNumbers('berserker', 'classic');
     const berE = getEffectiveClassNumbers('berserker', 'casual');
-    expect(berC.firstHitMult).toBe(1.45);
-    expect(berC.killLeechRate).toBe(0.04);
+    expect(berC.shopDefPenalty).toBe(0);
+    expect(berC.firstHitMult).toBe(1.55);
+    expect(berC.killLeechRate).toBe(0.06);
+    expect(berE.shopDefPenalty).toBe(0);
     expect(berE.firstHitMult).toBe(1.6);
     expect(berE.killLeechRate).toBe(0.08);
 
     const arcC = getEffectiveClassNumbers('arcanist', 'classic');
     const arcE = getEffectiveClassNumbers('arcanist', 'casual');
-    expect(arcC.magicDefRatio).toBe(0.4);
-    expect(arcC.goldMult).toBe(1.15);
+    expect(arcC.magicDefRatio).toBe(0.45);
+    expect(arcC.goldMult).toBe(1.2);
     expect(arcC.expMult).toBe(1.15);
-    expect(arcC.goldShopDiscount).toBe(0.9);
+    expect(arcC.goldShopDiscount).toBe(0.88);
     expect(arcE.magicDefRatio).toBe(0.5);
     expect(arcE.goldMult).toBe(1.25);
     expect(arcE.expMult).toBe(1.2);
@@ -673,7 +674,7 @@ describe('v4 7-Tier Gear -> 6-Stage Progression & Classic vs Casual Difficulty',
       'classic',
     );
     expect(surviveHeal.canWin).toBe(true);
-    expect(surviveHeal.postKillHeal).toBe(50);
+    expect(surviveHeal.postKillHeal).toBe(70);
   });
 
   it('applies all 3 class economy/item/shop passives accurately under Classic & Casual', () => {
@@ -688,7 +689,7 @@ describe('v4 7-Tier Gear -> 6-Stage Progression & Classic vs Casual Difficulty',
       keys: { yellow: 1, blue: 0, red: 0 },
     });
 
-    // Paladin Classic: gem_blue +4 DEF, potion_red (140 * 1.1 = 154)
+    // Paladin Classic v4.1: gem_blue +4 DEF, potion_red (140 * 1.15 = 161)
     const palContent = createSandboxContent();
     palContent.floors[0].grid[5][6] = { tile: 'floor', itemId: 'gem_blue' };
     palContent.floors[0].grid[5][7] = { tile: 'floor', itemId: 'potion_red' };
@@ -700,12 +701,12 @@ describe('v4 7-Tier Gear -> 6-Stage Progression & Classic vs Casual Difficulty',
     palEng.move('right');
     expect(palEng.getState().player.def).toBe(14);
     palEng.move('right');
-    expect(palEng.getState().player.hp).toBe(1000 + Math.round(ITEMS.potion_red.hp! * 1.1));
+    expect(palEng.getState().player.hp).toBe(1000 + Math.round(ITEMS.potion_red.hp! * 1.15));
 
-    // Berserker Classic: gem_red +4 ATK, shop DEF -1 (4 -> 3, 1 -> 1), kill leech 4%
+    // Berserker Classic v4.1: gem_red +4 ATK, shopDefPenalty = 0 (full +4 DEF!), kill leech 6%
     const berContent = createSandboxContent({ gold: 100, exp: 100, hp: 500, atk: 25, def: 10 });
     berContent.floors[0].grid[5][6] = { tile: 'floor', itemId: 'gem_red' };
-    berContent.floors[0].grid[5][7] = { tile: 'floor', monsterId: 'skeleton' }; // hp 100 -> 4% leech = 4
+    berContent.floors[0].grid[5][7] = { tile: 'floor', monsterId: 'skeleton' }; // hp 100 -> 6% leech = 6
     berContent.floors[0].grid[4][5] = { tile: 'floor', npcId: 'npc_altar_1' };
     berContent.floors[0].grid[6][5] = { tile: 'floor', npcId: 'npc_elder_1' };
     const berEng = new GameEngine(berContent, {
@@ -713,21 +714,22 @@ describe('v4 7-Tier Gear -> 6-Stage Progression & Classic vs Casual Difficulty',
       difficulty: 'classic',
       saveManager: new SaveManager(createMemoryStorage()),
     });
-    expect(berEng.getEffectiveShopOption('altar_1', 'def')?.def).toBe(3); // 4 - 1
-    expect(berEng.getEffectiveShopOption('elder_1', 'def1')?.def).toBe(1); // clamped >= 1
+    expect(berEng.getEffectiveShopOption('altar_1', 'def')?.def).toBe(4); // shopDefPenalty removed in v4.1!
+    expect(berEng.getEffectiveShopOption('altar_1', 'def')?.defPenalized).toBe(false);
+    expect(berEng.getEffectiveShopOption('elder_1', 'def1')?.def).toBe(1);
     berEng.move('up');
     berEng.buyShopOption('altar_1', 'def');
-    expect(berEng.getState().player.def).toBe(13);
+    expect(berEng.getState().player.def).toBe(14);
     berEng.closeShop();
     berEng.move('right'); // gem_red +4 ATK
     expect(berEng.getState().player.atk).toBe(29);
     const hpBefore = berEng.getState().player.hp;
     const prev = berEng.getCombatPreview('skeleton');
-    expect(prev.killLeechHeal).toBe(4);
+    expect(prev.killLeechHeal).toBe(6);
     berEng.move('right');
     expect(berEng.getState().player.hp).toBe(hpBefore - prev.damage + prev.postKillHeal);
 
-    // Arcanist Classic (gold/exp +15%, gold shop 90%) vs Casual (gold +25%, exp +20%, gold shop 85%)
+    // Arcanist Classic v4.1 (gold +20%, exp +15%, gold shop 88%) vs Casual (gold +25%, exp +20%, gold shop 85%)
     const arcContent = createSandboxContent({ gold: 100, exp: 30, atk: 25, def: 10 });
     arcContent.floors[0].grid[5][6] = { tile: 'floor', monsterId: 'skeleton' }; // gold 12, exp 8
     arcContent.floors[0].grid[4][5] = { tile: 'floor', npcId: 'npc_altar_1' }; // gold cost 20
@@ -737,10 +739,10 @@ describe('v4 7-Tier Gear -> 6-Stage Progression & Classic vs Casual Difficulty',
       difficulty: 'classic',
       saveManager: new SaveManager(createMemoryStorage()),
     });
-    expect(arcClassic.getEffectiveShopOption('altar_1', 'atk')?.cost).toBe(18); // round(20 * 0.9)
+    expect(arcClassic.getEffectiveShopOption('altar_1', 'atk')?.cost).toBe(18); // round(20 * 0.88)
     expect(arcClassic.getEffectiveShopOption('elder_1', 'atk5')?.cost).toBe(30); // EXP not discounted
     arcClassic.move('right');
-    expect(arcClassic.getState().player.gold).toBe(100 + Math.ceil(12 * 1.15)); // +14
+    expect(arcClassic.getState().player.gold).toBe(100 + Math.ceil(12 * 1.2)); // +15
     expect(arcClassic.getState().player.exp).toBe(30 + Math.ceil(8 * 1.15)); // +10
 
     const arcCasual = new GameEngine(arcContent, {
@@ -1588,4 +1590,263 @@ describe('v4 Headless SoundEngine 7-Track BGM & New SFX Safety (src/render/audio
     expect(() => soundEngine.playWarp()).not.toThrow();
   });
 });
+
+// =============================================================================
+// 7. v4.1 Build-Freedom Hotfix: Key Buyback, Free Respec, Anti-Arbitrage & 50F Save Rescue
+// =============================================================================
+
+describe('v4.1 Build-Freedom Hotfix: 4F Key Buyback, 36F Free Respec & 50F Player Save Rescue', () => {
+  it('handles 4F Merchant key buyback (merch_sell_yellow/blue/red), disabled at 0 keys, reverts on Undo, and guarantees zero buy/sell arbitrage across all 3 classes x 2 difficulties', () => {
+    // 1. Anti-arbitrage mathematical guarantee: sellGold MUST be strictly less than buyCost for EVERY class & difficulty!
+    for (const difficulty of ['classic', 'casual'] as const) {
+      for (const heroClass of ['paladin', 'berserker', 'arcanist'] as const) {
+        const eng = new GameEngine(GAME_CONTENT, {
+          heroClass,
+          difficulty,
+          saveManager: new SaveManager(createMemoryStorage()),
+          autoSaveOnFloorChange: false,
+        });
+        for (const [buyId, sellId] of [
+          ['merch_yellow_key', 'merch_sell_yellow'],
+          ['merch_blue_key', 'merch_sell_blue'],
+          ['merch_red_key', 'merch_sell_red'],
+        ] as const) {
+          const buyOpt = eng.getEffectiveShopOption('shop_merchant', buyId)!;
+          const sellOpt = eng.getEffectiveShopOption('shop_merchant', sellId)!;
+          expect(sellOpt.cost, `[${difficulty}/${heroClass}] ${sellId} cost === 0`).toBe(0);
+          expect(sellOpt.sellKey, `[${difficulty}/${heroClass}] ${sellId} has sellKey`).toBeDefined();
+          expect(sellOpt.gold, `[${difficulty}/${heroClass}] ${sellId} gold > 0`).toBeGreaterThan(0);
+          expect(
+            sellOpt.gold!,
+            `[${difficulty}/${heroClass}] anti-arbitrage: ${sellId} (${sellOpt.gold}g) must be < ${buyId} (${buyOpt.cost}g)`,
+          ).toBeLessThan(buyOpt.cost);
+        }
+      }
+    }
+
+    // 2. Real 4F Merchant key buyback execution + 0-key guardrail + Undo rollback
+    const eng = new GameEngine(GAME_CONTENT, {
+      heroClass: 'berserker',
+      difficulty: 'classic',
+      saveManager: new SaveManager(createMemoryStorage()),
+      autoSaveOnFloorChange: false,
+    });
+    const st = eng.getState();
+    eng.loadState({
+      ...st,
+      floor: 4,
+      playerPos: { x: 8, y: 12 }, // directly north of npc_merchant at (8, 13)
+      player: { ...st.player, gold: 10, keys: { yellow: 1, blue: 1, red: 1 } },
+      storyFlags: { ...st.storyFlags, merchant_4f_met: true },
+    });
+
+    // Bump merchant -> opens shop_merchant (advance intro dialogue if triggered)
+    eng.move('down');
+    while (eng.getActiveDialogue()) eng.advanceDialogue();
+    expect(eng.getActiveShop()?.id).toBe('shop_merchant');
+
+    // Sell 1 yellow (+40g), 1 blue (+100g), 1 red (+220g)
+    expect(eng.canBuyShopOption('shop_merchant', 'merch_sell_yellow').canBuy).toBe(true);
+    expect(eng.buyShopOption('shop_merchant', 'merch_sell_yellow').ok).toBe(true);
+    expect(eng.getState().player.keys.yellow).toBe(0);
+    expect(eng.getState().player.gold).toBe(50);
+
+    // Disabled when yellow keys == 0
+    expect(eng.canBuyShopOption('shop_merchant', 'merch_sell_yellow').canBuy).toBe(false);
+    expect(eng.buyShopOption('shop_merchant', 'merch_sell_yellow').ok).toBe(false);
+
+    expect(eng.buyShopOption('shop_merchant', 'merch_sell_blue').ok).toBe(true);
+    expect(eng.getState().player.keys.blue).toBe(0);
+    expect(eng.getState().player.gold).toBe(150);
+
+    expect(eng.buyShopOption('shop_merchant', 'merch_sell_red').ok).toBe(true);
+    expect(eng.getState().player.keys.red).toBe(0);
+    expect(eng.getState().player.gold).toBe(370);
+
+    // Undo reverts red, blue, yellow sells cleanly!
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getState().player.keys.red).toBe(1);
+    expect(eng.getState().player.gold).toBe(150);
+
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getState().player.keys.blue).toBe(1);
+    expect(eng.getState().player.gold).toBe(50);
+
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getState().player.keys.yellow).toBe(1);
+    expect(eng.getState().player.gold).toBe(10);
+  });
+
+  it('handles 36F Grandmaster free ATK<->DEF respec (elder3_atk_to_def / elder3_def_to_atk) at 0 cost, minAtk/minDef guardrails, and Undo rollback', () => {
+    const eng = new GameEngine(GAME_CONTENT, {
+      heroClass: 'berserker',
+      difficulty: 'classic',
+      saveManager: new SaveManager(createMemoryStorage()),
+      autoSaveOnFloorChange: false,
+    });
+    const st = eng.getState();
+    eng.loadState({
+      ...st,
+      floor: 36,
+      playerPos: { x: 8, y: 2 }, // directly south of npc_elder_3 at (8, 1)
+      player: { ...st.player, atk: 65, def: 65, exp: 0, gold: 0 },
+    });
+
+    // Check effective option metadata
+    const a2d = eng.getEffectiveShopOption('shop_elder_3', 'elder3_atk_to_def')!;
+    const d2a = eng.getEffectiveShopOption('shop_elder_3', 'elder3_def_to_atk')!;
+    expect(a2d.cost).toBe(0);
+    expect(a2d.isFree).toBe(true);
+    expect(a2d.atk).toBe(-25);
+    expect(a2d.def).toBe(25);
+    expect(a2d.defPenalized).toBe(false);
+    expect(d2a.cost).toBe(0);
+    expect(d2a.isFree).toBe(true);
+    expect(d2a.atk).toBe(25);
+    expect(d2a.def).toBe(-25);
+
+    // Open shop_elder_3
+    eng.move('up');
+    while (eng.getActiveDialogue()) eng.advanceDialogue();
+    expect(eng.getActiveShop()?.id).toBe('shop_elder_3');
+
+    // Swap 25 ATK -> 25 DEF at 0 EXP / 0 Gold (65 -> 40, hits exact minAtk: 40!)
+    expect(eng.canBuyShopOption('shop_elder_3', 'elder3_atk_to_def').canBuy).toBe(true);
+    expect(eng.buyShopOption('shop_elder_3', 'elder3_atk_to_def').ok).toBe(true);
+    expect(eng.getState().player.atk).toBe(40);
+    expect(eng.getState().player.def).toBe(90);
+    expect(eng.getState().player.exp).toBe(0);
+
+    // Guardrail: cannot go below minAtk: 40 (40 - 25 = 15 < 40)
+    expect(eng.canBuyShopOption('shop_elder_3', 'elder3_atk_to_def').canBuy).toBe(false);
+    expect(eng.buyShopOption('shop_elder_3', 'elder3_atk_to_def').ok).toBe(false);
+
+    // Swap back 25 DEF -> 25 ATK twice (90 -> 65 -> 40, hits exact minDef: 40!)
+    expect(eng.buyShopOption('shop_elder_3', 'elder3_def_to_atk').ok).toBe(true);
+    expect(eng.buyShopOption('shop_elder_3', 'elder3_def_to_atk').ok).toBe(true);
+    expect(eng.getState().player.atk).toBe(90);
+    expect(eng.getState().player.def).toBe(40);
+
+    // Guardrail: cannot go below minDef: 40
+    expect(eng.canBuyShopOption('shop_elder_3', 'elder3_def_to_atk').canBuy).toBe(false);
+    expect(eng.buyShopOption('shop_elder_3', 'elder3_def_to_atk').ok).toBe(false);
+
+    // Undo restores prior ATK/DEF cleanly
+    expect(eng.undo().ok).toBe(true);
+    expect(eng.getState().player.atk).toBe(65);
+    expect(eng.getState().player.def).toBe(65);
+  });
+
+  it('rescues the exact real player 50F Classic Berserker save (1,081 HP, 1,121 ATK / 700 DEF, 297g, 14Y/5B/7R, SilverCross) via 4F key buyback + merch_big_potion to defeat 50F Boss and save CC', () => {
+    const eng = new GameEngine(GAME_CONTENT, {
+      heroClass: 'berserker',
+      difficulty: 'classic',
+      saveManager: new SaveManager(createMemoryStorage()),
+      autoSaveOnFloorChange: false,
+    });
+
+    const base = eng.getState();
+    const visitedAll = Array.from({ length: 50 }, (_, i) => i + 1);
+    eng.loadState({
+      ...base,
+      floor: 50,
+      maxFloorReached: 50,
+      visitedFloors: visitedAll,
+      playerPos: { x: 8, y: 14 },
+      player: {
+        ...base.player,
+        heroClass: 'berserker',
+        hp: 1081,
+        atk: 1121,
+        def: 700,
+        gold: 297,
+        exp: 0,
+        sword: 'sword_ember',
+        shield: 'shield_ember',
+        hasMonsterBook: true,
+        hasTeleporter: true,
+        hasSilverCross: true,
+        hasFrostCharm: true,
+        hasFlameCharm: true,
+        holyWaters: 0,
+        keys: { yellow: 14, blue: 5, red: 7 },
+      },
+      storyFlags: {
+        ...base.storyFlags,
+        boss_10f_defeated: true,
+        boss_20f_defeated: true,
+        boss_30f_defeated: true,
+        boss_40f_defeated: true,
+        twist_40f_revealed: true,
+      },
+    });
+
+    // Before rescue: 50F Final Boss is fatal at 1,081 HP
+    const beforePreview = eng.getCombatPreview('boss_primordial_shadow');
+    expect(beforePreview.canWin).toBe(false);
+
+    // Teleport to 4F Merchant via Floor Teleporter
+    expect(eng.teleportTo(4).ok).toBe(true);
+    // Walk to (8, 12) adjacent to npc_merchant at (8, 13) (clear any blockers on 4F as player already reached 50F)
+    const f4 = eng.getState().floors[4];
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        if (f4.grid[y][x].monsterId) f4.grid[y][x].monsterId = undefined;
+        if (f4.grid[y][x].tile === 'door_yellow' || f4.grid[y][x].tile === 'door_blue') {
+          f4.grid[y][x].tile = 'floor';
+        }
+      }
+    }
+    const pathToMerch = eng.findSafePath(8, 12);
+    expect(pathToMerch).not.toBeNull();
+    for (const d of pathToMerch!) {
+      expect(eng.move(d).ok).toBe(true);
+    }
+
+    // Open 4F Merchant
+    eng.move('down');
+    while (eng.getActiveDialogue()) eng.advanceDialogue();
+    expect(eng.getActiveShop()?.id).toBe('shop_merchant');
+
+    // Liquidate all 26 spare keys: 14*40 + 5*100 + 7*220 = 560 + 500 + 1540 = +2,600g -> 2,897g total!
+    for (let i = 0; i < 14; i++) expect(eng.buyShopOption('shop_merchant', 'merch_sell_yellow').ok).toBe(true);
+    for (let i = 0; i < 5; i++) expect(eng.buyShopOption('shop_merchant', 'merch_sell_blue').ok).toBe(true);
+    for (let i = 0; i < 7; i++) expect(eng.buyShopOption('shop_merchant', 'merch_sell_red').ok).toBe(true);
+    expect(eng.getState().player.keys).toEqual({ yellow: 0, blue: 0, red: 0 });
+    expect(eng.getState().player.gold).toBe(2897);
+
+    // Buy 6x merch_big_potion (6 * 120g = 720g -> +6,600 HP -> 7,681 HP, with 2,177g still left!)
+    for (let i = 0; i < 6; i++) {
+      expect(eng.buyShopOption('shop_merchant', 'merch_big_potion').ok).toBe(true);
+    }
+    expect(eng.getState().player.hp).toBe(1081 + 6 * 1100); // 7,681 HP
+    eng.closeShop();
+
+    // Teleport back to 50F, verify 50F Boss is now cleanly winnable, walk up & defeat him, and rescue CC!
+    expect(eng.teleportTo(50).ok).toBe(true);
+    const afterPreview = eng.getCombatPreview('boss_primordial_shadow');
+    expect(afterPreview.canWin).toBe(true);
+
+    // Walk up from downSpawn (8,14) to (8,7) and strike boss_primordial_shadow at (8,6)
+    const pathToBoss = eng.findSafePath(8, 7);
+    expect(pathToBoss).not.toBeNull();
+    for (const d of pathToBoss!) {
+      expect(eng.move(d).ok).toBe(true);
+    }
+    const bossKill = eng.move('up');
+    expect(bossKill.ok).toBe(true);
+    expect(eng.getState().storyFlags['boss_50f_defeated']).toBe(true);
+
+    // Choose 'dawn' ending with CC!
+    const dlg = eng.getActiveDialogue();
+    expect(dlg?.id).toBe('ending_50f_choice');
+    const dawnChoice = dlg!.choices!.find((c) => c.triggerEnding === 'dawn')!;
+    expect(eng.chooseDialogueOption(dawnChoice.id).ok).toBe(true);
+    expect(eng.getState().ending?.endingId).toBe('dawn');
+    expect(eng.getState().ending?.heroClass).toBe('berserker');
+    expect(eng.getState().ending?.difficulty).toBe('classic');
+    expect(eng.getState().player.hp).toBeGreaterThan(1500);
+  });
+});
+
 

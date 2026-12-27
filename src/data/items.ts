@@ -494,7 +494,7 @@ export const SHOPS: Record<string, ShopDefinition> = {
     npcId: 'npc_elder_3',
     name: '圣殿宗师（36F · 终阶传承）',
     greeting:
-      '「炼狱与星渊强敌频出【三连击】与【反伤】，攻防每差一点都将成倍放大。将积攒的经验尽数蜕变吧。」',
+      '「炼狱与星渊强敌频出【三连击】与【反伤】，攻防每差一点都将成倍放大。除经验传承外，老夫亦可为你免费调配攻防洗点！」',
     currency: 'exp',
     pricing: 'fixed',
     options: [
@@ -521,40 +521,58 @@ export const SHOPS: Record<string, ShopDefinition> = {
         atk: 25,
         def: 25,
       },
+      {
+        id: 'elder3_atk_to_def',
+        label: '以攻化守（免费洗点）',
+        description: '免费将 25 点攻击转为 25 点防御（防止后期偏科卡关）',
+        cost: 0,
+        atk: -25,
+        def: 25,
+        minAtk: 40,
+      },
+      {
+        id: 'elder3_def_to_atk',
+        label: '以守化攻（免费洗点）',
+        description: '免费将 25 点防御转为 25 点攻击（随时切换爆发流派）',
+        cost: 0,
+        atk: 25,
+        def: -25,
+        minDef: 40,
+      },
     ],
   },
 
   // =========================================================================
-  // 1 位地窟行商 (fixed gold keys / emergency heal)
+  // 1 位地窟行商 (fixed gold keys / emergency heal / spare key buyback)
   // =========================================================================
   shop_merchant: {
     id: 'shop_merchant',
     npcId: 'npc_merchant',
     name: '地窟行商（4F · 物资补给）',
     greeting:
-      '「钥匙紧缺或急需续命时随时传送回来找我！听说 5 层与 8 层的石壁都藏着裂纹暗室呢！」',
+      '「钥匙紧缺、急需疗伤，或是身上攒了一堆多余钥匙想换金币时，随时传送回来找我！」',
     currency: 'gold',
     pricing: 'fixed',
     options: [
       {
         id: 'merch_yellow_key',
         label: '购买黄钥匙',
-        description: '消耗 30 金币，获得 1 把黄钥匙',
-        cost: 30,
+        description: '消耗 50 金币，获得 1 把黄钥匙',
+        cost: 50,
         keys: { yellow: 1 },
       },
       {
         id: 'merch_blue_key',
         label: '购买蓝钥匙',
-        description: '消耗 85 金币，获得 1 把蓝钥匙',
-        cost: 85,
+        description: '消耗 120 金币，获得 1 把蓝钥匙',
+        cost: 120,
         keys: { blue: 1 },
       },
       {
         id: 'merch_red_key',
         label: '购买红钥匙',
-        description: '消耗 220 金币，获得 1 把红钥匙',
-        cost: 220,
+        description: '消耗 270 金币，获得 1 把红钥匙',
+        cost: 270,
         keys: { red: 1 },
       },
       {
@@ -563,6 +581,37 @@ export const SHOPS: Record<string, ShopDefinition> = {
         description: '消耗 50 金币，立即回复 320 生命',
         cost: 50,
         hp: 320,
+      },
+      {
+        id: 'merch_big_potion',
+        label: '圣殿大疗伤药',
+        description: '消耗 120 金币，立即回复 1100 生命',
+        cost: 120,
+        hp: 1100,
+      },
+      {
+        id: 'merch_sell_yellow',
+        label: '回收黄钥匙',
+        description: '出售 1 把多余黄钥匙，换取 40 金币',
+        cost: 0,
+        sellKey: { color: 'yellow', amount: 1 },
+        gold: 40,
+      },
+      {
+        id: 'merch_sell_blue',
+        label: '回收蓝钥匙',
+        description: '出售 1 把多余蓝钥匙，换取 100 金币',
+        cost: 0,
+        sellKey: { color: 'blue', amount: 1 },
+        gold: 100,
+      },
+      {
+        id: 'merch_sell_red',
+        label: '回收红钥匙',
+        description: '出售 1 把多余红钥匙，换取 220 金币',
+        cost: 0,
+        sellKey: { color: 'red', amount: 1 },
+        gold: 220,
       },
     ],
   },
