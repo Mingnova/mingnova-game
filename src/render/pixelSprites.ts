@@ -23,11 +23,22 @@ import {
   type MonsterId,
   type NpcId,
 } from '../core/types';
+import {
+  HD_ATLAS_DATA_URLS,
+  HD_SPRITE_COUNT,
+  HD_SPRITE_KEYS,
+  HD_SPRITE_RECTS,
+  type HdAtlasId,
+  type HdSpriteRect,
+} from '../assets/hdSprites';
 
+export { HD_SPRITE_COUNT, HD_SPRITE_KEYS, HD_SPRITE_RECTS };
 export type {
   ActTheme,
   BaseTileType,
   Direction,
+  HdAtlasId,
+  HdSpriteRect,
   HeroClassId,
   HeroRank,
   ItemId,
@@ -6842,11 +6853,153 @@ export interface SpriteRenderOptions {
   heroClass?: HeroClassId;
   /** Output image width & height in pixels (default 48). */
   size?: number;
+  /** Force procedural 16x16/24x24 pixel art even when an HD-2D WebP sprite is loaded. */
+  preferProcedural?: boolean;
+}
+
+export interface HdDrawSource {
+  image: HTMLImageElement;
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  hdKey: string;
+}
+
+/** Resolve any canonical sprite key (`hero_*`, `MonsterId`, `NpcId`, or direct `hero_<class>_r<rank>`) to its packed HD-2D atlas key. */
+export function resolveHdSpriteKey(
+  key: string,
+  gearTier: number = 0,
+  heroClass: HeroClassId = DEFAULT_HERO_CLASS
+): string | null {
+  if (key in HD_SPRITE_RECTS) return key;
+  if (key.startsWith('hero_')) {
+    const rank = Math.max(0, Math.min(5, Math.floor(gearTier)));
+    const resolvedClass: HeroClassId =
+      heroClass in HERO_CLASS_RANK_PALETTES ? heroClass : DEFAULT_HERO_CLASS;
+    const hdKey = `hero_${resolvedClass}_r${rank}`;
+    return hdKey in HD_SPRITE_RECTS ? hdKey : null;
+  }
+  return null;
 }
 
 export class SpriteAtlas {
   private cache = new Map<string, HTMLCanvasElement>();
   private dataUrlCache = new Map<string, string>();
+  private hdAtlasImages: Partial<Record<HdAtlasId, HTMLImageElement>> = {};
+  private hdReadyListeners = new Set<() => void>();
+  private hdLoadingStarted = false;
+  private hdReady = false;
+
+  constructor() {
+    this.loadHdAtlases();
+  }
+
+  /**
+   * Preload the inline WebP HD-2D sprite atlases in browser environments.
+   * Safe no-op in headless Node/Vitest (procedural fallback remains active).
+   */
+  public loadHdAtlases(): void {
+    if (this.hdLoadingStarted) return;
+    if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+    this.hdLoadingStarted = true;
+
+    const entries = Object.entries(HD_ATLAS_DATA_URLS) as [HdAtlasId, string][];
+    if (entries.length === 0) {
+      this.hdReady = true;
+      return;
+    }
+
+    let settled = 0;
+    const finishOne = () => {
+      settled++;
+      if (settled >= entries.length && !this.hdReady) {
+        this.hdReady = true;
+        // Clear any pre-decode procedural DataURLs so UI refreshes immediately upgrade to HD-2D
+        this.dataUrlCache.clear();
+        const listeners = Array.from(this.hdReadyListeners);
+        this.hdReadyListeners.clear();
+        for (const cb of listeners) {
+          try {
+            cb();
+          } catch {
+            // Keep other subscribers running if one fails
+          }
+        }
+      }
+    };
+
+    for (const [atlasId, dataUrl] of entries) {
+      if (!dataUrl) {
+        finishOne();
+        continue;
+      }
+      let done = false;
+      const markDone = (loadedImg?: HTMLImageElement) => {
+        if (done) return;
+        done = true;
+        if (loadedImg) {
+          this.hdAtlasImages[atlasId] = loadedImg;
+        }
+        finishOne();
+      };
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => markDone(img);
+      img.onerror = () => markDone();
+      img.src = dataUrl;
+      if (img.complete && img.naturalWidth > 0) {
+        markDone(img);
+      }
+    }
+  }
+
+  public isHdReady(): boolean {
+    return this.hdReady;
+  }
+
+  /** Subscribe to be notified as soon as the inline HD-2D WebP atlases finish decoding (~5-10ms). */
+  public onHdReady(cb: () => void): () => void {
+    if (this.hdReady) {
+      cb();
+      return () => {};
+    }
+    this.hdReadyListeners.add(cb);
+    return () => {
+      this.hdReadyListeners.delete(cb);
+    };
+  }
+
+  /** Headless-safe check for whether an HD-2D sprite exists in the packed atlas manifest. */
+  public hasHdSprite(
+    key: string,
+    gearTier: number = 0,
+    heroClass: HeroClassId = DEFAULT_HERO_CLASS
+  ): boolean {
+    return resolveHdSpriteKey(key, gearTier, heroClass) !== null;
+  }
+
+  /** Returns decoded atlas image + UV crop rect when HD-2D art is available and loaded, else null. */
+  public getHdDrawSource(
+    key: string,
+    gearTier: number = 0,
+    heroClass: HeroClassId = DEFAULT_HERO_CLASS
+  ): HdDrawSource | null {
+    const hdKey = resolveHdSpriteKey(key, gearTier, heroClass);
+    if (!hdKey) return null;
+    const rect = HD_SPRITE_RECTS[hdKey];
+    if (!rect) return null;
+    const image = this.hdAtlasImages[rect.atlas];
+    if (!image || !image.complete || image.naturalWidth <= 0) return null;
+    return {
+      image,
+      sx: rect.x,
+      sy: rect.y,
+      sw: rect.w,
+      sh: rect.h,
+      hdKey,
+    };
+  }
 
   /** Resolve a pixel grid + palette + native pixel dimension (16 or 24) for any sprite key. */
   public resolveSpec(
@@ -7059,14 +7212,42 @@ export class SpriteAtlas {
     return canvas;
   }
 
-  /** Render any 16x16 or 24x24 sprite to a crisp upscaled PNG data URL for UI icons & portraits. */
+  /**
+   * Render any sprite to a crisp PNG data URL for UI icons & portraits.
+   * Automatically uses the packed HD-2D WebP sprite when available and decoded,
+   * seamlessly falling back to crisp nearest-neighbor procedural art otherwise.
+   */
   public renderToDataURL(key: string, options: SpriteRenderOptions = {}): string {
     const theme = options.theme ?? 'act1';
     const frame = options.frame ?? 0;
     const gearTier = options.gearTier ?? 0;
     const heroClass = options.heroClass ?? DEFAULT_HERO_CLASS;
-    const size = options.size ?? 48;
+    const size = options.size ?? 64;
     const isHero = key.startsWith('hero_');
+
+    // Prefer crisp HD-2D sprite when available & decoded
+    if (!options.preferProcedural) {
+      const hd = this.getHdDrawSource(key, gearTier, heroClass);
+      if (hd) {
+        const hdCacheKey = `${hd.hdKey}|hd|${size}`;
+        const existingHd = this.dataUrlCache.get(hdCacheKey);
+        if (existingHd) return existingHd;
+
+        const out = createCanvas(size, size);
+        if (!out) return '';
+        const ctx = out.getContext('2d');
+        if (!ctx) return '';
+        ctx.imageSmoothingEnabled = true;
+        if ('imageSmoothingQuality' in ctx) {
+          ctx.imageSmoothingQuality = 'high';
+        }
+        ctx.drawImage(hd.image, hd.sx, hd.sy, hd.sw, hd.sh, 0, 0, size, size);
+
+        const url = out.toDataURL('image/png');
+        this.dataUrlCache.set(hdCacheKey, url);
+        return url;
+      }
+    }
 
     const cacheKey = `${key}|${theme}|${frame}|${gearTier}|${isHero ? heroClass : '_'}|${size}`;
     const existing = this.dataUrlCache.get(cacheKey);
@@ -7109,13 +7290,36 @@ export class SpriteAtlas {
 
 export const defaultSpriteAtlas = new SpriteAtlas();
 
+/** Subscribe to be notified when the inline HD-2D WebP atlases finish decoding. */
+export function whenHdSpritesReady(cb: () => void): () => void {
+  return defaultSpriteAtlas.onHdReady(cb);
+}
+
+/** Headless-safe check whether a canonical sprite key has a packed HD-2D WebP sprite. */
+export function hasHdSprite(
+  key: string,
+  gearTier: number = 0,
+  heroClass: HeroClassId = DEFAULT_HERO_CLASS
+): boolean {
+  return defaultSpriteAtlas.hasHdSprite(key, gearTier, heroClass);
+}
+
 /**
- * Convenience helper for UI components (Monster Book, HUD portraits, equipment slots,
- * Dialogue portraits) to render any 16x16 or 24x24 sprite as a crisp nearest-neighbor PNG data URL.
+ * Convenience helper for UI components (Monster Book, HUD portraits, Title Class Cards,
+ * equipment slots, Dialogue portraits). Automatically returns crisp HD-2D portraits once loaded,
+ * falling back cleanly to procedural pixel art for tiles, items, or deferred keys.
  */
 export function renderSpriteToDataURL(
   key: string,
   options?: SpriteRenderOptions
 ): string {
   return defaultSpriteAtlas.renderToDataURL(key, options);
+}
+
+/** Explicit alias requesting crisp HD-2D DataURL (default 96px for high-DPI UI cards). */
+export function renderHdSpriteToDataURL(
+  key: string,
+  options?: SpriteRenderOptions
+): string {
+  return defaultSpriteAtlas.renderToDataURL(key, { size: 96, ...options });
 }

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { CC_PORTRAIT_DATA_URL } from '../src/assets/ccPortrait';
+import {
+  HD_ATLAS_DATA_URLS,
+  HD_SPRITE_COUNT,
+  HD_SPRITE_KEYS,
+  HD_SPRITE_RECTS,
+  HD_SPRITES,
+} from '../src/assets/hdSprites';
 import { calculateCombatPreview } from '../src/core/combat';
 import { GameEngine } from '../src/core/gameEngine';
 import { SaveManager, type StorageLike } from '../src/core/saveManager';
@@ -35,6 +42,7 @@ import {
   CanvasRenderer,
   DEFAULT_TILE_SIZE,
   VIEWPORT_TILES,
+  drawHdEntity,
 } from '../src/render/canvasRenderer';
 import {
   ACT_PALETTES,
@@ -49,7 +57,11 @@ import {
   TILE_SPRITE_IDS,
   defaultSpriteAtlas,
   getHeroRankPalette,
+  hasHdSprite,
   hasSprite,
+  renderHdSpriteToDataURL,
+  resolveHdSpriteKey,
+  whenHdSpritesReady,
 } from '../src/render/pixelSprites';
 
 const DIRS: readonly { dir: Direction; dx: number; dy: number }[] = [
@@ -896,6 +908,142 @@ describe('v4 50-Floor x 17x17 Structural, Coverage, Sprite, Camera & Anti-Bypass
     expect(renderer.getViewMode()).toBe('follow');
     renderer.setHeroClass('arcanist');
     expect(renderer.getActiveHeroClass()).toBe('arcanist');
+  });
+
+  it('verifies v5 Phase-1 HD-2D WebP atlases (66/84 keys: 18 Heroes + 5 Major Bosses + CC + 36 Act 1-4 Monsters + 6 Cast NPCs) and crash-free headless fallback for deferred Phase-2 keys', () => {
+    // 1. Validate both inline WebP atlas data URIs
+    const atlasIds = ['heroes_bosses', 'mobs_npcs'] as const;
+    for (const atlasId of atlasIds) {
+      const uri = HD_ATLAS_DATA_URLS[atlasId];
+      expect(typeof uri, `HD_ATLAS_DATA_URLS.${atlasId} must be string`).toBe('string');
+      expect(uri.startsWith('data:image/webp;base64,'), `${atlasId} must be inline WebP`).toBe(true);
+      expect(uri.length, `${atlasId} non-empty WebP payload`).toBeGreaterThan(20_000);
+    }
+
+    // 2. Validate alias & counts
+    expect(HD_SPRITES).toBe(HD_SPRITE_RECTS);
+    expect(HD_SPRITE_KEYS.length).toBe(HD_SPRITE_COUNT);
+    expect(HD_SPRITE_COUNT).toBeGreaterThanOrEqual(66);
+
+    // 3. Exact 66 Phase-1 HD keys (18 Heroes + 5 Major Bosses + CC + 36 Act 1-4 Monsters + 6 Cast NPCs)
+    const heroClasses: readonly HeroClassId[] = ['paladin', 'berserker', 'arcanist'];
+    const phase1HeroKeys: string[] = [];
+    for (const cls of heroClasses) {
+      for (let r = 0; r <= 5; r++) {
+        phase1HeroKeys.push(`hero_${cls}_r${r}`);
+      }
+    }
+
+    const phase1MajorBossAndCcKeys: readonly string[] = [
+      'boss_skeleton_captain',
+      'boss_blood_lord',
+      'boss_frost_dragon_knight',
+      'boss_false_demon_king',
+      'boss_primordial_shadow',
+      'npc_princess',
+    ];
+
+    const phase1Act1To4MonsterKeys: readonly MonsterId[] = [
+      // Act 1 (9)
+      'slime_green', 'slime_red', 'bat_small', 'skeleton', 'mage_apprentice',
+      'bat_big', 'slime_black', 'skeleton_soldier', 'orc_guard',
+      // Act 2 (9)
+      'moss_crawler', 'crypt_spider', 'orc_warrior', 'vampire_bat', 'skeleton_knight',
+      'dark_mage', 'spore_wraith', 'shadow_assassin', 'blood_acolyte',
+      // Act 3 (9)
+      'ice_slime', 'frost_wolf', 'glacial_sentry', 'snow_witch', 'frost_stalker',
+      'ice_golem', 'blizzard_mage', 'crimson_priest', 'dark_knight',
+      // Act 4 (9)
+      'ember_imp', 'magma_slime', 'hell_hound', 'cinder_archer', 'obsidian_golem',
+      'abyss_mage', 'lava_brute', 'dread_knight', 'crimson_vampire',
+    ];
+
+    const phase1CastNpcKeys: readonly NpcId[] = [
+      'npc_fairy',
+      'npc_scholar',
+      'npc_merchant',
+      'npc_elder_1',
+      'npc_elder_2',
+      'npc_elder_3',
+    ];
+
+    const expectedPhase1Keys: readonly string[] = [
+      ...phase1HeroKeys,
+      ...phase1MajorBossAndCcKeys,
+      ...phase1Act1To4MonsterKeys,
+      ...phase1CastNpcKeys,
+    ];
+    expect(expectedPhase1Keys).toHaveLength(66);
+
+    // Every Phase-1 key has valid non-zero UV rect inside its declared atlas
+    for (const key of expectedPhase1Keys) {
+      const rect = HD_SPRITE_RECTS[key];
+      expect(rect, `Missing HD rect for Phase-1 key: ${key}`).toBeDefined();
+      expect(['heroes_bosses', 'mobs_npcs']).toContain(rect.atlas);
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      expect(rect.y).toBeGreaterThanOrEqual(0);
+      expect(rect.w).toBeGreaterThanOrEqual(96);
+      expect(rect.h).toBeGreaterThanOrEqual(96);
+      expect(HD_SPRITE_KEYS).toContain(key);
+    }
+
+    // Hero resolution via SpriteAtlas.hasHdSprite / resolveHdSpriteKey for all 3 classes x 6 ranks x 4 directions
+    for (const cls of heroClasses) {
+      for (let rank = 0; rank <= 5; rank++) {
+        for (const dir of ['down', 'up', 'left', 'right'] as const) {
+          expect(resolveHdSpriteKey(`hero_${dir}`, rank, cls)).toBe(`hero_${cls}_r${rank}`);
+          expect(defaultSpriteAtlas.hasHdSprite(`hero_${dir}`, rank, cls)).toBe(true);
+          expect(hasHdSprite(`hero_${dir}`, rank, cls)).toBe(true);
+        }
+      }
+    }
+
+    // Non-hero Phase-1 keys report hasHdSprite === true
+    for (const key of [...phase1MajorBossAndCcKeys, ...phase1Act1To4MonsterKeys, ...phase1CastNpcKeys]) {
+      expect(defaultSpriteAtlas.hasHdSprite(key as MonsterId | NpcId), `hasHdSprite(${key})`).toBe(true);
+      expect(hasHdSprite(key as MonsterId | NpcId), `top-level hasHdSprite(${key})`).toBe(true);
+    }
+
+    // 4. Deferred Phase-2 keys (18: 5 MiniBosses + npc_knight_spirit + 8 Act 5 Monsters + 4 Altars)
+    // must gracefully fall back to procedural sprites without throwing in Node/Vitest!
+    const deferredPhase2Keys: readonly (MonsterId | NpcId)[] = [
+      'miniboss_rot_sentinel', 'miniboss_thorn_dryad', 'miniboss_frost_alpha',
+      'miniboss_forge_demon', 'miniboss_twin_warden', 'npc_knight_spirit',
+      'astral_wisp', 'void_stalker', 'star_sentinel', 'abyss_templar',
+      'void_channeler', 'abyss_warden', 'eclipse_vampire', 'astral_colossus',
+      'npc_altar_1', 'npc_altar_2', 'npc_altar_3', 'npc_altar_4',
+    ];
+    expect(deferredPhase2Keys).toHaveLength(18);
+    for (const key of deferredPhase2Keys) {
+      expect(() => defaultSpriteAtlas.hasHdSprite(key)).not.toThrow();
+      expect(() => defaultSpriteAtlas.getHdDrawSource(key)).not.toThrow();
+      // Procedural spec always exists as seamless fallback
+      expect(defaultSpriteAtlas.resolveSpec(key, 'act5', 0, 0)).not.toBeNull();
+    }
+
+    // 5. Headless Node/Vitest safety for HD helpers & drawHdEntity
+    const mockCtx = {
+      imageSmoothingEnabled: true,
+      save: () => {},
+      restore: () => {},
+      translate: () => {},
+      scale: () => {},
+      drawImage: () => {},
+      beginPath: () => {},
+      ellipse: () => {},
+      fill: () => {},
+      createRadialGradient: () => ({ addColorStop: () => {} }),
+    } as unknown as CanvasRenderingContext2D;
+
+    expect(() => whenHdSpritesReady(() => {})).not.toThrow();
+    expect(() => renderHdSpriteToDataURL('boss_primordial_shadow', { size: 96 })).not.toThrow();
+    expect(() => renderHdSpriteToDataURL('hero_right', { gearTier: 5, heroClass: 'berserker', size: 96 })).not.toThrow();
+    expect(() =>
+      drawHdEntity(mockCtx, 'hero_right', 120, 120, 128, { gearTier: 5, heroClass: 'paladin', flipX: false }),
+    ).not.toThrow();
+    expect(() =>
+      drawHdEntity(mockCtx, 'boss_primordial_shadow', 320, 120, 128, { flipX: true }),
+    ).not.toThrow();
   });
 });
 

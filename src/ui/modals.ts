@@ -4,6 +4,7 @@
  */
 
 import { CC_PORTRAIT_DATA_URL } from '../assets/ccPortrait';
+import type { DrawHdEntityOptions } from '../render/canvasRenderer';
 import {
   DEFAULT_DIFFICULTY,
   DEFAULT_HERO_CLASS,
@@ -110,6 +111,14 @@ export interface ModalCallbacks {
     angle: number,
     heroClass: HeroClassId
   ) => void;
+  drawCinemaHdEntity: (
+    ctx: CanvasRenderingContext2D,
+    key: string,
+    cx: number,
+    cy: number,
+    size: number,
+    opts?: DrawHdEntityOptions
+  ) => boolean;
   getHeroSpriteCanvas: (
     dir: Direction,
     rank: HeroRank,
@@ -397,6 +406,7 @@ export class ModalManager {
   private activeDialogueId: string | null = null;
   private dialogueLineIndex = 0;
   private activeShopId: string | null = null;
+  private activeEndingResult: EndingResult | null = null;
   private shopFeedback = '';
   private saveFeedback = '';
   private confirmRestartPending = false;
@@ -447,6 +457,23 @@ export class ModalManager {
     this.bindStaticEvents();
   }
 
+  /** Called once inline HD-2D WebP atlases finish decoding so Title cards & active modals upgrade immediately. */
+  public refreshHdSprites(): void {
+    this.hydrateTitleSelectors();
+    if (this.activeModal === 'monster_book') {
+      this.openMonsterBook();
+    } else if (this.activeModal === 'shop' && this.activeShopId) {
+      this.refreshShopIfOpen();
+    } else if (this.activeModal === 'dialogue' && this.activeDialogueId) {
+      const node = this.cb.getDialogue(this.activeDialogueId);
+      if (node) {
+        this.renderDialogue(node);
+      }
+    } else if (this.activeModal === 'ending' && this.activeEndingResult) {
+      this.openEnding(this.activeEndingResult);
+    }
+  }
+
   private hydrateTitleSelectors(): void {
     const diffDef = getDifficultyDef(this.selectedDifficulty);
     const extraKeys = diffDef.extraStartKeys;
@@ -467,6 +494,7 @@ export class ModalManager {
       ) as HTMLImageElement | null;
       if (spriteImg) {
         spriteImg.src = this.sprites.hero('down', 3, cls.id);
+        spriteImg.classList.toggle('hd-sprite', Boolean(this.sprites.hasHd?.('hero_down', 3, cls.id)));
       }
 
       const card = this.classDeck?.querySelector<HTMLButtonElement>(
@@ -709,6 +737,7 @@ export class ModalManager {
     this.activeDialogueId = null;
     this.dialogueLineIndex = 0;
     this.activeShopId = null;
+    this.activeEndingResult = null;
     this.shopFeedback = '';
     this.saveFeedback = '';
     this.confirmRestartPending = false;
@@ -790,7 +819,10 @@ export class ModalManager {
     const heroLevel = computeHeroLevel(state.player);
 
     const heroStrip = el('div', 'mb-hero-strip');
-    const heroAvatar = el('img', 'pixel-icon mb-hero-avatar');
+    const heroAvatar = el(
+      'img',
+      `pixel-icon mb-hero-avatar${this.sprites.hasHd?.('hero_down', heroRank, heroClass) ? ' hd-sprite' : ''}`
+    );
     heroAvatar.src = this.sprites.hero('down', heroRank, heroClass);
     heroAvatar.alt = `${cls.name} · ${rankDef.title}`;
     heroAvatar.style.borderColor = cls.accentColor;
@@ -886,7 +918,10 @@ export class ModalManager {
     const top = el('div', 'mb-top');
 
     const spriteBox = el('div', 'mb-sprite-box');
-    const img = el('img', 'pixel-icon');
+    const img = el(
+      'img',
+      `pixel-icon${this.sprites.hasHd?.(monster.id) ? ' hd-sprite' : ''}`
+    );
     img.src = this.sprites.monster(monster.id);
     img.alt = monster.name;
     spriteBox.appendChild(img);
@@ -1227,7 +1262,10 @@ export class ModalManager {
     if (!this.bodyEl || !this.footerEl) return;
 
     const headCard = el('div', 'shop-header-card');
-    const portrait = el('img', 'pixel-icon shop-portrait');
+    const portrait = el(
+      'img',
+      `pixel-icon shop-portrait${this.sprites.hasHd?.(shop.npcId) ? ' hd-sprite' : ''}`
+    );
     portrait.src = this.sprites.npc(shop.npcId);
     portrait.alt = shop.name;
     headCard.appendChild(portrait);
@@ -1449,7 +1487,10 @@ export class ModalManager {
     const top = el('div', 'dlg-top');
 
     const portraitBox = el('div', `dlg-portrait-box${isCC ? ' is-cc-portrait' : ''}`);
-    const img = el('img', isCC ? '' : 'pixel-icon');
+    const img = el(
+      'img',
+      isCC ? '' : `pixel-icon${this.sprites.hasHd?.(npcSpriteId) ? ' hd-sprite' : ''}`
+    );
     img.src = isCC ? CC_PORTRAIT_DATA_URL : this.sprites.npc(npcSpriteId);
     img.alt = line.speaker;
     portraitBox.appendChild(img);
@@ -1656,6 +1697,7 @@ export class ModalManager {
   // 6. 50F Dual-Ending Victory Screen — Prominent CC Pixel-Art Portrait!
   // =========================================================================
   public openEnding(result: EndingResult): void {
+    this.activeEndingResult = result;
     const state = this.cb.getState();
     const crest =
       result.endingId === 'seal'
@@ -1712,7 +1754,10 @@ export class ModalManager {
     );
 
     const heroMini = el('div', 'ending-hero-mini');
-    const avatar = el('img', 'pixel-icon ending-hero-avatar');
+    const avatar = el(
+      'img',
+      `pixel-icon ending-hero-avatar${this.sprites.hasHd?.('hero_down', heroRank, heroClass) ? ' hd-sprite' : ''}`
+    );
     avatar.src = this.sprites.hero('down', heroRank, heroClass);
     avatar.alt = `${cls.name} ${rankDef.title}`;
     avatar.style.borderColor = cls.accentColor;
@@ -1899,8 +1944,8 @@ export class ModalManager {
     const baseHeroX = W * 0.25;
     const baseBossX = W * 0.75;
     const actorY = H * 0.56;
-    const heroDrawSize = 120; // exact 5x of 24x24 pixel art
-    const bossDrawSize = 144; // exact 6x of 24x24 pixel art
+    const heroDrawSize = 172;
+    const bossDrawSize = 204;
 
     const startTime = performance.now();
     let executedStepIdx = 0;
@@ -2269,30 +2314,47 @@ export class ModalManager {
         bossX += (1 - bFlashAge / 130) * 18;
       }
 
-      const animFrame = Math.floor(nowMs / 180) % 2;
+      const duelFootY = floorY + 14;
+      const duelFloorTheme: ActTheme =
+        floor <= 10
+          ? 'act1'
+          : floor <= 20
+            ? 'act2'
+            : floor <= 30
+              ? 'act3'
+              : floor <= 40
+                ? 'act4'
+                : 'act5';
 
-      this.cb.renderCinemaHeroAura(ctx, heroRank, nowMs, heroX, actorY + 8, 128, heroClass);
-      const heroSprite = this.cb.getHeroSpriteCanvas('right', heroRank, heroClass, animFrame);
-      if (heroSprite) {
-        ctx.save();
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(
-          heroSprite,
-          Math.round(heroX - heroDrawSize / 2),
-          Math.round(actorY - heroDrawSize / 2),
-          heroDrawSize,
-          heroDrawSize
+      // Hero Rank Aura + full-res HD-2D Hero facing right toward the Boss
+      this.cb.renderCinemaHeroAura(ctx, heroRank, nowMs, heroX, duelFootY - 46, 136, heroClass);
+      this.cb.drawCinemaHdEntity(ctx, 'hero_right', heroX, duelFootY, heroDrawSize, {
+        theme: duelFloorTheme,
+        gearTier: heroRank,
+        heroClass,
+        flipX: false,
+        timeMs: nowMs,
+        phase: 0,
+        shadow: true,
+        anchor: 'bottom',
+      });
+      if (hFlashAge >= 0 && hFlashAge < 130) {
+        const hitAlpha = (1 - hFlashAge / 130) * 0.62;
+        const hitGrad = ctx.createRadialGradient(
+          heroX,
+          duelFootY - heroDrawSize * 0.48,
+          8,
+          heroX,
+          duelFootY - heroDrawSize * 0.48,
+          heroDrawSize * 0.52
         );
-        if (hFlashAge >= 0 && hFlashAge < 120) {
-          ctx.globalAlpha = (1 - hFlashAge / 120) * 0.55;
-          ctx.fillStyle = '#ef4444';
-          ctx.fillRect(
-            Math.round(heroX - heroDrawSize / 2),
-            Math.round(actorY - heroDrawSize / 2),
-            heroDrawSize,
-            heroDrawSize
-          );
-        }
+        hitGrad.addColorStop(0, `rgba(248, 113, 113, ${hitAlpha.toFixed(3)})`);
+        hitGrad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+        ctx.save();
+        ctx.fillStyle = hitGrad;
+        ctx.beginPath();
+        ctx.arc(heroX, duelFootY - heroDrawSize * 0.48, heroDrawSize * 0.52, 0, Math.PI * 2);
+        ctx.fill();
         ctx.restore();
       }
 
@@ -2302,37 +2364,44 @@ export class ModalManager {
 
         const ringPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
         ctx.save();
-        ctx.translate(bossX, actorY + 52);
-        ctx.scale(1, 0.36);
+        ctx.translate(bossX, duelFootY);
+        ctx.scale(1, 0.34);
         ctx.rotate(-nowMs * 0.0022);
         ctx.strokeStyle = palette.bolt;
         ctx.lineWidth = 3;
         ctx.setLineDash([12, 7]);
         ctx.beginPath();
-        ctx.arc(0, 0, 56 + ringPulse * 8, 0, Math.PI * 2);
+        ctx.arc(0, 0, 68 + ringPulse * 9, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
 
-        const bossSprite = this.cb.getMonsterSpriteCanvas(monster.id, animFrame);
-        if (bossSprite) {
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(
-            bossSprite,
-            Math.round(bossX - bossDrawSize / 2),
-            Math.round(actorY - bossDrawSize / 2),
-            bossDrawSize,
-            bossDrawSize
+        // Full-res HD-2D Boss mirrored left to face the Hero
+        this.cb.drawCinemaHdEntity(ctx, monster.id, bossX, duelFootY, bossDrawSize, {
+          theme: duelFloorTheme,
+          flipX: true,
+          timeMs: nowMs,
+          phase: 1.7,
+          shadow: true,
+          anchor: 'bottom',
+        });
+
+        if (bFlashAge >= 0 && bFlashAge < 120) {
+          const hitAlpha = (1 - bFlashAge / 120) * 0.72;
+          const hitGrad = ctx.createRadialGradient(
+            bossX,
+            duelFootY - bossDrawSize * 0.48,
+            10,
+            bossX,
+            duelFootY - bossDrawSize * 0.48,
+            bossDrawSize * 0.54
           );
-          if (bFlashAge >= 0 && bFlashAge < 110) {
-            ctx.globalAlpha = (1 - bFlashAge / 110) * 0.7;
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(
-              Math.round(bossX - bossDrawSize / 2),
-              Math.round(actorY - bossDrawSize / 2),
-              bossDrawSize,
-              bossDrawSize
-            );
-          }
+          hitGrad.addColorStop(0, `rgba(255, 251, 235, ${hitAlpha.toFixed(3)})`);
+          hitGrad.addColorStop(0.55, `rgba(253, 224, 71, ${(hitAlpha * 0.45).toFixed(3)})`);
+          hitGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          ctx.fillStyle = hitGrad;
+          ctx.beginPath();
+          ctx.arc(bossX, duelFootY - bossDrawSize * 0.48, bossDrawSize * 0.54, 0, Math.PI * 2);
+          ctx.fill();
         }
         ctx.restore();
       }

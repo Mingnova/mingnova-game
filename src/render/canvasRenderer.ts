@@ -1113,6 +1113,164 @@ export function renderRankSlashEffect(
 }
 
 // ============================================================================
+// STANDALONE HD-2D ENTITY RENDERER (SHARED BY MAP & BOSS CLASH CINEMA)
+// ============================================================================
+
+const FLOATING_ENTITY_KEYS = new Set<string>([
+  'bat_small',
+  'bat_big',
+  'vampire_bat',
+  'ember_imp',
+  'spore_wraith',
+  'snow_witch',
+  'blizzard_mage',
+  'dark_mage',
+  'abyss_mage',
+  'astral_wisp',
+  'void_channeler',
+  'boss_blood_lord',
+  'boss_primordial_shadow',
+  'npc_fairy',
+  'npc_knight_spirit',
+  'npc_princess',
+]);
+
+export interface DrawHdEntityOptions {
+  atlas?: SpriteAtlas;
+  theme?: ActTheme;
+  /** Hero Rank 0..5 (used when key starts with `hero_`). */
+  gearTier?: number;
+  /** Hero Class ('paladin' | 'berserker' | 'arcanist'). */
+  heroClass?: HeroClassId;
+  /** Horizontal flip (true = mirror left; false = default 3/4 front-right stance). */
+  flipX?: boolean;
+  /** Optional continuous horizontal scale factor in [-1, 1] for smooth paper-turn transitions. */
+  flipScaleX?: number;
+  /** Current timestamp in ms for subtle breathing squash/stretch & floating bob. */
+  timeMs?: number;
+  /** Phase offset in radians so adjacent entities breathe independently. */
+  phase?: number;
+  /** Draw soft grounded radial contact shadow under feet (default true). */
+  shadow?: boolean;
+  /** Vertical anchoring: 'center' centers sprite around cy, 'bottom' places feet at cy. Default 'center'. */
+  anchor?: 'center' | 'bottom';
+  /** Disable idle breathing & floating motion (default false). */
+  noMotion?: boolean;
+}
+
+/**
+ * Draws a full-resolution HD-2D 32-bit pixel sprite (with grounded contact shadow,
+ * subtle breathing squash/stretch, floating bob for flyers/casters/spirits/CC/bosses,
+ * and smooth horizontal flip), seamlessly falling back to the crisp procedural 24x24/16x16
+ * sprite when an HD key is deferred or not yet decoded.
+ *
+ * Returns `true` when drawn from the HD-2D WebP atlas, `false` when drawn via procedural fallback.
+ */
+export function drawHdEntity(
+  ctx: CanvasRenderingContext2D,
+  key: string,
+  cx: number,
+  cy: number,
+  size: number,
+  opts: DrawHdEntityOptions = {}
+): boolean {
+  const atlas = opts.atlas ?? defaultSpriteAtlas;
+  const theme = opts.theme ?? 'act1';
+  const gearTier = opts.gearTier ?? 0;
+  const heroClass = opts.heroClass ?? DEFAULT_HERO_CLASS;
+  const phase = opts.phase ?? 0;
+  const t = opts.timeMs ?? 0;
+  const sec = t * 0.001;
+  const noMotion = opts.noMotion ?? false;
+  const isFloating = FLOATING_ENTITY_KEYS.has(key);
+
+  const breath = noMotion ? 0 : Math.sin(sec * 3.05 + phase);
+  const scaleY = 1 + breath * 0.028;
+  const scaleX = 1 - breath * 0.013;
+
+  const bobAmp =
+    key === 'npc_princess'
+      ? size * 0.02
+      : key === 'boss_primordial_shadow' || key === 'npc_fairy'
+        ? size * 0.048
+        : size * 0.038;
+  const bobY = !noMotion && isFloating ? Math.sin(sec * 3.45 + phase) * bobAmp : 0;
+
+  const footY = opts.anchor === 'bottom' ? cy : cy + size * 0.45;
+  const dirScale =
+    opts.flipScaleX !== undefined
+      ? opts.flipScaleX
+      : opts.flipX
+        ? -1
+        : 1;
+
+  // Grounded soft radial contact shadow
+  if (opts.shadow !== false) {
+    const liftFactor = isFloating ? 1 - Math.max(0, -bobY) / (size * 0.28) : 1;
+    const shadowRx = Math.max(4, size * 0.31 * liftFactor);
+    const shadowRy = Math.max(2, size * 0.1 * liftFactor);
+    ctx.save();
+    const grad = ctx.createRadialGradient(
+      cx,
+      footY,
+      Math.max(1, shadowRy * 0.3),
+      cx,
+      footY,
+      shadowRx
+    );
+    grad.addColorStop(0, 'rgba(4, 3, 7, 0.52)');
+    grad.addColorStop(0.6, 'rgba(4, 3, 7, 0.24)');
+    grad.addColorStop(1, 'rgba(4, 3, 7, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(cx, footY, shadowRx, shadowRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const hd = atlas.getHdDrawSource(key, gearTier, heroClass);
+  if (hd) {
+    ctx.save();
+    ctx.translate(cx, footY + bobY);
+    ctx.scale(dirScale * scaleX, scaleY);
+    ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) {
+      ctx.imageSmoothingQuality = 'high';
+    }
+    // Packed HD sprites are bottom-anchored at 95% height -> align feet squarely to footY
+    ctx.drawImage(
+      hd.image,
+      hd.sx,
+      hd.sy,
+      hd.sw,
+      hd.sh,
+      -size * 0.5,
+      -size * 0.95,
+      size,
+      size
+    );
+    ctx.restore();
+    return true;
+  }
+
+  // Seamless procedural 24x24 / 16x16 fallback (deferred sheets, pre-decode ms, or headless Node)
+  const animFrame: 0 | 1 = Math.floor((t + phase * 180) / 460) % 2 === 0 ? 0 : 1;
+  const fallbackKey = key.startsWith('hero_') && !key.startsWith('hero_up') && !key.startsWith('hero_down') && !key.startsWith('hero_left') && !key.startsWith('hero_right')
+    ? 'hero_down'
+    : key;
+  const proc = atlas.getCanvas(fallbackKey, theme, animFrame, gearTier, heroClass);
+  if (proc) {
+    ctx.save();
+    ctx.translate(cx, footY + bobY);
+    ctx.scale((opts.flipX ? -1 : 1) * scaleX, scaleY);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(proc, -size * 0.5, -size * 0.95, size, size);
+    ctx.restore();
+  }
+  return false;
+}
+
+// ============================================================================
 // MAIN CANVAS 2D RENDERER CLASS
 // ============================================================================
 
@@ -1142,6 +1300,10 @@ export class CanvasRenderer {
   private cameraX: number = 0;
   private cameraY: number = 0;
   private cameraInitialized: boolean = false;
+
+  // Smooth horizontal facing state for HD-2D Hero (3/4 front-right native stance)
+  private heroFacingLeft: boolean = false;
+  private heroFlipScale: number = 1;
 
   private rafId: number | null = null;
   private running: boolean = false;
@@ -1182,6 +1344,11 @@ export class CanvasRenderer {
 
     this.initAmbientEmbers();
     this.resize(this.tileSize);
+    this.atlas.onHdReady(() => {
+      if (this.state) {
+        this.render();
+      }
+    });
   }
 
   private getScale(): number {
@@ -1504,6 +1671,12 @@ export class CanvasRenderer {
           this.snapCameraToHero(state.playerPos);
         }
       }
+    }
+
+    if (state.playerFacing === 'left') {
+      this.heroFacingLeft = true;
+    } else if (state.playerFacing === 'right') {
+      this.heroFacingLeft = false;
     }
 
     this.lastFloorRendered = state.floor;
@@ -2600,7 +2773,10 @@ export class CanvasRenderer {
         }
 
         if (cell.npcId) {
-          this.drawEntityShadow(ctx, px, py, 0.34);
+          const hasLoadedHdNpc = Boolean(this.atlas.getHdDrawSource(cell.npcId));
+          if (!hasLoadedHdNpc) {
+            this.drawEntityShadow(ctx, px, py, 0.34);
+          }
           if (
             cell.npcId === 'npc_altar_1' ||
             cell.npcId === 'npc_altar_2' ||
@@ -2644,15 +2820,40 @@ export class CanvasRenderer {
             });
           }
 
-          const npcSprite = this.atlas.getCanvas(cell.npcId, theme, animFrame);
-          if (npcSprite) {
-            ctx.drawImage(npcSprite, px, py, this.tileSize, this.tileSize);
+          if (hasLoadedHdNpc) {
+            const npcSize =
+              cell.npcId === 'npc_princess'
+                ? this.tileSize * 1.16
+                : this.tileSize * 1.08;
+            drawHdEntity(
+              ctx,
+              cell.npcId,
+              px + this.tileSize * 0.5,
+              py + this.tileSize * 0.93,
+              npcSize,
+              {
+                atlas: this.atlas,
+                theme,
+                timeMs: t,
+                phase: x * 1.17 + y * 2.03,
+                anchor: 'bottom',
+                shadow: true,
+              }
+            );
+          } else {
+            const npcSprite = this.atlas.getCanvas(cell.npcId, theme, animFrame);
+            if (npcSprite) {
+              ctx.drawImage(npcSprite, px, py, this.tileSize, this.tileSize);
+            }
           }
         }
 
         if (cell.monsterId) {
           const isBoss = this.atlas.isBossSprite(cell.monsterId);
           const isMiniBoss = this.atlas.isMiniBossSprite(cell.monsterId);
+          const hasLoadedHdMonster = Boolean(
+            this.atlas.getHdDrawSource(cell.monsterId)
+          );
           if (isBoss) {
             this.drawBossAura(ctx, px, py, t, cell.monsterId);
             lights.push({
@@ -2682,19 +2883,42 @@ export class CanvasRenderer {
               flickerPhase: x * 1.1,
               flickerAmp: 0.06,
             });
-          } else {
+          } else if (!hasLoadedHdMonster) {
             this.drawEntityShadow(ctx, px, py, 0.36);
           }
 
-          const monsterFrame: 0 | 1 =
-            Math.floor((t + (x * 137 + y * 251)) / 460) % 2 === 0 ? 0 : 1;
-          const monsterSprite = this.atlas.getCanvas(
-            cell.monsterId,
-            theme,
-            monsterFrame
-          );
-          if (monsterSprite) {
-            ctx.drawImage(monsterSprite, px, py, this.tileSize, this.tileSize);
+          if (hasLoadedHdMonster) {
+            const monSize = isBoss
+              ? this.tileSize * 1.22
+              : isMiniBoss
+                ? this.tileSize * 1.14
+                : this.tileSize * 1.07;
+            drawHdEntity(
+              ctx,
+              cell.monsterId,
+              px + this.tileSize * 0.5,
+              py + this.tileSize * 0.93,
+              monSize,
+              {
+                atlas: this.atlas,
+                theme,
+                timeMs: t,
+                phase: x * 1.37 + y * 2.51,
+                anchor: 'bottom',
+                shadow: true,
+              }
+            );
+          } else {
+            const monsterFrame: 0 | 1 =
+              Math.floor((t + (x * 137 + y * 251)) / 460) % 2 === 0 ? 0 : 1;
+            const monsterSprite = this.atlas.getCanvas(
+              cell.monsterId,
+              theme,
+              monsterFrame
+            );
+            if (monsterSprite) {
+              ctx.drawImage(monsterSprite, px, py, this.tileSize, this.tileSize);
+            }
           }
 
           if (this.showDamageBadges) {
@@ -2707,7 +2931,16 @@ export class CanvasRenderer {
       }
     }
 
-    // PASS 3: Hero Movement Afterimage Trails + Persistent Hero Rank Aura + 24x24 Hero Sprite
+    // Smooth paper-HD-2D horizontal turn lerp for Hero
+    const targetFlip = this.heroFacingLeft ? -1 : 1;
+    const flipAlpha = 1 - Math.exp(-22 * dt);
+    const flipDiff = targetFlip - this.heroFlipScale;
+    this.heroFlipScale =
+      Math.abs(flipDiff) < 0.02
+        ? targetFlip
+        : this.heroFlipScale + flipDiff * flipAlpha;
+
+    // PASS 3: Hero Movement Afterimage Trails + Persistent Hero Rank Aura + HD-2D Hero Sprite
     this.drawAfterimages(ctx, t);
     this.drawHero(ctx, this.state, theme, animFrame, t, lights);
 
@@ -3465,18 +3698,13 @@ export class CanvasRenderer {
       const p = elapsed / ghost.durationMs;
       if (p >= 1) return false;
 
-      const sprite = this.atlas.getCanvas(
-        `hero_${ghost.facing}`,
-        ghost.theme,
-        0,
-        ghost.rank,
-        ghost.heroClass
-      );
-      if (!sprite) return false;
-
       const px = Math.round(ghost.x * this.tileSize);
       const py = Math.round(ghost.y * this.tileSize);
-      const alpha = (1 - p) * (1 - p) * 0.52;
+      const alpha = (1 - p) * (1 - p) * 0.5;
+      const ghostKey = `hero_${ghost.facing}`;
+      const hasHd = Boolean(
+        this.atlas.getHdDrawSource(ghostKey, ghost.rank, ghost.heroClass)
+      );
 
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -3493,8 +3721,47 @@ export class CanvasRenderer {
         Math.PI * 2
       );
       ctx.fill();
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(sprite, px, py, this.tileSize, this.tileSize);
+
+      if (hasHd) {
+        const ghostSize = this.tileSize * (ghost.rank >= 4 ? 1.18 : 1.1);
+        const flipX =
+          ghost.facing === 'left'
+            ? true
+            : ghost.facing === 'right'
+              ? false
+              : this.heroFacingLeft;
+        drawHdEntity(
+          ctx,
+          ghostKey,
+          px + this.tileSize * 0.5,
+          py + this.tileSize * 0.94,
+          ghostSize,
+          {
+            atlas: this.atlas,
+            theme: ghost.theme,
+            gearTier: ghost.rank,
+            heroClass: ghost.heroClass,
+            flipX,
+            shadow: false,
+            anchor: 'bottom',
+            noMotion: true,
+          }
+        );
+      } else {
+        const sprite = this.atlas.getCanvas(
+          ghostKey,
+          ghost.theme,
+          0,
+          ghost.rank,
+          ghost.heroClass
+        );
+        if (!sprite) {
+          ctx.restore();
+          return false;
+        }
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(sprite, px, py, this.tileSize, this.tileSize);
+      }
       ctx.restore();
       return true;
     });
@@ -3581,8 +3848,34 @@ export class CanvasRenderer {
     // Persistent Hero Rank & Class floor aura / rotating magic circles / sparks
     renderHeroAura(ctx, heroRank, t, cx, cy, this.tileSize, heroClass);
 
-    // Crisp 24x24 Rank & Class Hero Sprite (exact 4x integer scale at tileSize=96!)
     const heroKey = `hero_${state.playerFacing}`;
+    const hasLoadedHdHero = Boolean(
+      this.atlas.getHdDrawSource(heroKey, heroRank, heroClass)
+    );
+    if (hasLoadedHdHero) {
+      const heroSize = this.tileSize * (heroRank >= 4 ? 1.2 : 1.12);
+      drawHdEntity(
+        ctx,
+        heroKey,
+        cx,
+        py + this.tileSize * 0.94,
+        heroSize,
+        {
+          atlas: this.atlas,
+          theme,
+          gearTier: heroRank,
+          heroClass,
+          flipScaleX: this.heroFlipScale,
+          timeMs: t,
+          phase: 0.4,
+          anchor: 'bottom',
+          shadow: true,
+        }
+      );
+      return;
+    }
+
+    // Fallback: Crisp 24x24 Rank & Class Hero Sprite
     const heroSprite = this.atlas.getCanvas(
       heroKey,
       theme,

@@ -36,6 +36,7 @@ export interface SpriteUrlProvider {
   item(id: ItemId): string;
   monster(id: MonsterId): string;
   npc(id: NpcId): string;
+  hasHd?: (key: string, gearTier?: number, heroClass?: HeroClassId) => boolean;
 }
 
 export interface HudActions {
@@ -131,6 +132,7 @@ export class HudController {
   } | null = null;
 
   private lastHeroKey: string | null = null;
+  private lastInspectedMonsterId: MonsterId | null = null;
   private floorBannerTimer: number | null = null;
   private ascensionBannerTimer: number | null = null;
   private inspectTimer: number | null = null;
@@ -442,11 +444,13 @@ export class HudController {
       this.mobileHeroClassBadge.dataset.class = heroClass;
     }
 
-    // Hero class + directional + rank-specific 24x24 silhouette portrait
+    // Hero class + directional + rank-specific HD-2D portrait (with procedural fallback)
     const heroKey = `${heroClass}|${state.playerFacing}|${rank}`;
     if (this.lastHeroKey !== heroKey && this.hudHeroSprite) {
       this.lastHeroKey = heroKey;
       this.hudHeroSprite.src = this.sprites.hero(state.playerFacing, rank, heroClass);
+      const isHd = Boolean(this.sprites.hasHd?.(`hero_${state.playerFacing}`, rank, heroClass));
+      this.hudHeroSprite.classList.toggle('hd-sprite', isHd);
     }
 
     const levelLabel = `Lv.${level}`;
@@ -859,7 +863,9 @@ export class HudController {
     }
 
     const eff = getEffectiveMonster(monster, preview.difficulty);
+    this.lastInspectedMonsterId = monster.id;
     this.inspectSprite.src = this.sprites.monster(monster.id);
+    this.inspectSprite.classList.toggle('hd-sprite', Boolean(this.sprites.hasHd?.(monster.id)));
     this.inspectName.textContent = monster.name;
 
     this.inspectDmg.textContent = formatDamageLabel(preview);
@@ -924,6 +930,34 @@ export class HudController {
       window.clearTimeout(this.inspectTimer);
       this.inspectTimer = null;
     }
+    this.lastInspectedMonsterId = null;
     this.inspectToast?.classList.add('hidden');
+  }
+
+  /** Called once inline HD-2D WebP atlases finish decoding so visible HUD portraits upgrade immediately. */
+  public refreshHdSprites(state: GameState): void {
+    const heroClass: HeroClassId = state.player.heroClass ?? DEFAULT_HERO_CLASS;
+    const progress = getNextHeroRankProgress(state.player);
+    const rank = progress.currentRank;
+
+    this.lastHeroKey = `${heroClass}|${state.playerFacing}|${rank}`;
+    if (this.hudHeroSprite) {
+      this.hudHeroSprite.src = this.sprites.hero(state.playerFacing, rank, heroClass);
+      const isHd = Boolean(this.sprites.hasHd?.(`hero_${state.playerFacing}`, rank, heroClass));
+      this.hudHeroSprite.classList.toggle('hd-sprite', isHd);
+    }
+
+    if (
+      this.lastInspectedMonsterId &&
+      this.inspectSprite &&
+      this.inspectToast &&
+      !this.inspectToast.classList.contains('hidden')
+    ) {
+      this.inspectSprite.src = this.sprites.monster(this.lastInspectedMonsterId);
+      this.inspectSprite.classList.toggle(
+        'hd-sprite',
+        Boolean(this.sprites.hasHd?.(this.lastInspectedMonsterId))
+      );
+    }
   }
 }

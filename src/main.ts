@@ -30,12 +30,16 @@ import { ENDINGS, GAME_CONTENT, ITEMS, MONSTERS, NPCS } from './data/floors';
 import { soundEngine } from './render/audio';
 import {
   CanvasRenderer,
+  drawHdEntity,
   renderHeroAura,
   renderRankSlashEffect,
 } from './render/canvasRenderer';
 import {
   defaultSpriteAtlas,
+  hasHdSprite,
+  renderHdSpriteToDataURL,
   renderSpriteToDataURL,
+  whenHdSpritesReady,
 } from './render/pixelSprites';
 import { HudController, type SpriteUrlProvider, type StatusTone } from './ui/hud';
 import { ModalManager } from './ui/modals';
@@ -93,20 +97,23 @@ function createSpriteProvider(): SpriteUrlProvider {
       rank: HeroRank = 0,
       heroClass: HeroClassId = DEFAULT_HERO_CLASS
     ): string {
-      return renderSpriteToDataURL(`hero_${dir}`, {
+      return renderHdSpriteToDataURL(`hero_${dir}`, {
         gearTier: rank,
         heroClass,
-        size: 72,
+        size: 128,
       });
     },
     item(id: ItemId): string {
       return renderSpriteToDataURL(id, { size: 32 });
     },
     monster(id: MonsterId): string {
-      return renderSpriteToDataURL(id, { size: 48 });
+      return renderHdSpriteToDataURL(id, { size: 96 });
     },
     npc(id: NpcId): string {
-      return renderSpriteToDataURL(id, { size: 48 });
+      return renderHdSpriteToDataURL(id, { size: 96 });
+    },
+    hasHd(key: string, gearTier: number = 0, heroClass: HeroClassId = DEFAULT_HERO_CLASS): boolean {
+      return hasHdSprite(key, gearTier, heroClass);
     },
   };
 }
@@ -630,6 +637,9 @@ function bootstrap(): void {
     renderCinemaSlash: (ctx, rank, progress, cx, cy, tileSize, angle, heroClass) => {
       renderRankSlashEffect(ctx, rank, progress, cx, cy, tileSize, angle, heroClass);
     },
+    drawCinemaHdEntity: (ctx, key, cx, cy, size, opts) => {
+      return drawHdEntity(ctx, key, cx, cy, size, opts);
+    },
     getHeroSpriteCanvas: (dir, rank, heroClass, frame) => {
       const f: 0 | 1 = frame % 2 === 0 ? 0 : 1;
       return defaultSpriteAtlas.getCanvas(`hero_${dir}`, 'act1', f, rank, heroClass);
@@ -1109,6 +1119,14 @@ function bootstrap(): void {
   renderer.start();
   syncHud(initialState);
   modals.showTitle();
+
+  // Upgrade all UI cards, portraits, active modals & canvas immediately once inline HD-2D WebP atlases decode
+  whenHdSpritesReady(() => {
+    const liveState = engine.getState();
+    hud.refreshHdSprites(liveState);
+    modals.refreshHdSprites();
+    renderer.setState(liveState);
+  });
 }
 
 if (document.readyState === 'loading') {
